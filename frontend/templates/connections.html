@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Подключения{% endblock %}
+{% block content %}
+<h2>Активные подключения <span class="badge bg-secondary" id="active-count">0</span></h2>
+<p class="small text-danger mb-2" id="conn-api-err" style="display:none"></p>
+<table class="table table-striped" id="connections-table">
+    <thead>
+    <tr>
+        <th>Пользователь</th>
+        <th>Email</th>
+        <th>IP</th>
+        <th>VPN IP</th>
+        <th>Duration (s)</th>
+        <th>Bytes Sent</th>
+        <th>Bytes Received</th>
+    </tr>
+    </thead>
+    <tbody></tbody>
+</table>
+{% endblock %}
+{% block scripts %}
+<script>
+function renderRows(rows) {
+    const tbody = document.querySelector("#connections-table tbody");
+    tbody.innerHTML = "";
+    document.getElementById("active-count").textContent = String((rows || []).length);
+    (rows || []).forEach(c => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${c.username || ""}</td><td>${c.email || ""}</td><td>${c.real_ip || ""}</td><td>${c.vpn_ip || ""}</td><td>${c.duration ?? ""}</td><td>${c.bytes_sent || 0}</td><td>${c.bytes_received || 0}</td>`;
+        tbody.appendChild(tr);
+    });
+}
+async function loadConnections() {
+    const errEl = document.getElementById("conn-api-err");
+    errEl.style.display = "none";
+    errEl.textContent = "";
+    try {
+        const url = "/api/connections/active?_ts=" + Date.now();
+        const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json.success === false) {
+            errEl.textContent = window.apiErrorText ? window.apiErrorText(json, "Не удалось загрузить подключения") : (json.error || json.message || "Ошибка");
+            errEl.style.display = "block";
+            renderRows([]);
+            return;
+        }
+        renderRows(json.data || []);
+    } catch (e) {
+        errEl.textContent = "Ошибка сети при загрузке подключений";
+        errEl.style.display = "block";
+        renderRows([]);
+    }
+}
+window.addEventListener("vpn-live-update", (ev) => {
+    const list = ev.detail && ev.detail.active_list;
+    if (Array.isArray(list)) {
+        renderRows(list);
+        return;
+    }
+    // Если payload неполный/битый, добираем актуальные данные через REST.
+    loadConnections();
+});
+loadConnections();
+setInterval(loadConnections, 10000);
+</script>
+{% endblock %}

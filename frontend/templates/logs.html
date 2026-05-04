@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% block title %}Логи{% endblock %}
+{% block content %}
+<h2 class="mb-3"><i class="fa-solid fa-list me-2"></i>История подключений</h2>
+<p class="small text-danger mb-2" id="logs-api-err" style="display:none"></p>
+<div class="card shadow-sm mb-3">
+    <div class="card-body">
+        <div class="row g-2">
+            <div class="col-md-3">
+                <label class="form-label small mb-1">Пользователь</label>
+                <select id="f-user" class="form-select form-select-sm">
+                    <option value="">Все</option>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small mb-1">Статус</label>
+                <select id="f-status" class="form-select form-select-sm">
+                    <option value="">Все</option>
+                    <option value="connected">connected</option>
+                    <option value="disconnected">disconnected</option>
+                    <option value="failed">failed</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small mb-1">С</label>
+                <input id="f-start" type="datetime-local" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small mb-1">По</label>
+                <input id="f-end" type="datetime-local" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-1 d-flex align-items-end">
+                <button id="f-apply" class="btn btn-sm btn-primary w-100">OK</button>
+            </div>
+        </div>
+        <div class="mt-2 d-flex gap-2">
+            <button id="f-reset" class="btn btn-sm btn-outline-secondary">Сброс</button>
+            <a id="logs-export" class="btn btn-sm btn-outline-success" href="/api/logs/export?format=csv">Экспорт CSV</a>
+        </div>
+    </div>
+</div>
+<div class="card shadow-sm">
+    <div class="card-body table-responsive p-0">
+        <table class="table table-striped table-hover mb-0" id="logs-table">
+            <thead class="table-dark">
+                <tr>
+                    <th>ID</th><th>User</th><th>IP</th><th>VPN IP</th><th>Start</th><th>End</th><th>Duration</th><th>Traffic</th><th>Status</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+</div>
+<p class="text-muted small mt-2 mb-0" id="logs-pagination"></p>
+<div class="card mt-3 shadow-sm" id="log-details" style="display:none">
+    <div class="card-header fw-semibold">Детали записи</div>
+    <div class="card-body">
+        <pre class="mb-0 small" id="log-details-pre"></pre>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"></script>
+<link rel="stylesheet" href="https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css">
+<script>
+let dt;
+function fmtBytes(n) {
+    const b = Number(n || 0);
+    if (!b) return "0 B";
+    const units = ["B","KB","MB","GB","TB"];
+    const i = Math.min(Math.floor(Math.log(b)/Math.log(1024)), units.length-1);
+    return `${(b / Math.pow(1024, i)).toFixed(i ? 2 : 0)} ${units[i]}`;
+}
+function fmtDuration(s) {
+    const x = Number(s || 0);
+    const h = Math.floor(x / 3600);
+    const m = Math.floor((x % 3600) / 60);
+    const sec = x % 60;
+    return `${h}ч ${m}м ${sec}с`;
+}
+function buildQuery() {
+    return {
+        user_id: document.getElementById("f-user").value,
+        status: document.getElementById("f-status").value,
+        start_date: document.getElementById("f-start").value,
+        end_date: document.getElementById("f-end").value,
+    };
+}
+async function loadUsersFilter() {
+    const errEl = document.getElementById("logs-api-err");
+    errEl.style.display = "none";
+    const res = await fetch("/api/users", { credentials: "same-origin" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) {
+        errEl.textContent = window.apiErrorText(json, "Не удалось загрузить список пользователей");
+        errEl.style.display = "block";
+        return;
+    }
+    const sel = document.getElementById("f-user");
+    (json.data || []).forEach(u => {
+        const o = document.createElement("option");
+        o.value = u.user_id;
+        o.textContent = u.username;
+        sel.appendChild(o);
+    });
+}
+function initDataTable() {
+    dt = $("#logs-table").DataTable({
+        processing: true,
+        serverSide: true,
+        searching: true,
+        pageLength: 25,
+        lengthMenu: [10, 25, 50, 100],
+        ajax: {
+            url: "/api/logs/datatables",
+            data: function (d) {
+                const f = buildQuery();
+                d.user_id = f.user_id;
+                d.status = f.status;
+                d.start_date = f.start_date;
+                d.end_date = f.end_date;
+            },
+            xhrFields: { withCredentials: true },
+            error: function (_xhr, _textStatus, err) {
+                const el = document.getElementById("logs-api-err");
+                el.textContent = err || "Ошибка загрузки таблицы";
+                el.style.display = "block";
+            }
+        },
+        columns: [
+            { data: "log_id" },
+            { data: "username", defaultContent: "" },
+            { data: "ip_address", defaultContent: "" },
+            { data: "vpn_ip_address", defaultContent: "" },
+            { data: "connection_time", defaultContent: "" },
+            { data: "disconnection_time", defaultContent: "" },
+            { data: "connection_duration", render: (v) => fmtDuration(v || 0) },
+            { data: null, render: (row) => fmtBytes((Number(row.bytes_sent || 0) + Number(row.bytes_received || 0))) },
+            { data: "status", defaultContent: "" },
+        ],
+        order: [[0, "desc"]],
+        drawCallback: function () {
+            const info = dt.page.info();
+            document.getElementById("logs-pagination").textContent = `Всего: ${info.recordsDisplay} | Страница ${info.page + 1} из ${Math.max(1, info.pages)}`;
+            const f = buildQuery();
+            const exportQ = new URLSearchParams();
+            if (f.user_id) exportQ.set("user_id", f.user_id);
+            if (f.status) exportQ.set("status", f.status);
+            if (f.start_date) exportQ.set("start_date", f.start_date);
+            if (f.end_date) exportQ.set("end_date", f.end_date);
+            exportQ.set("format", "csv");
+            document.getElementById("logs-export").href = "/api/logs/export?" + exportQ.toString();
+        }
+    });
+    $("#logs-table tbody").on("click", "tr", function () {
+        const data = dt.row(this).data();
+        if (data && data.log_id) showDetails(data.log_id);
+    });
+}
+async function showDetails(id) {
+    const errEl = document.getElementById("logs-api-err");
+    const r = await fetch(`/api/logs/${id}`, { credentials: "same-origin" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) {
+        errEl.textContent = window.apiErrorText(j, "Не удалось загрузить запись");
+        errEl.style.display = "block";
+        return;
+    }
+    errEl.style.display = "none";
+    document.getElementById("log-details-pre").textContent = JSON.stringify(j.data, null, 2);
+    document.getElementById("log-details").style.display = "block";
+}
+document.getElementById("f-apply").addEventListener("click", () => { if (dt) dt.ajax.reload(); });
+document.getElementById("f-reset").addEventListener("click", () => {
+    document.getElementById("f-user").value = "";
+    document.getElementById("f-status").value = "";
+    document.getElementById("f-start").value = "";
+    document.getElementById("f-end").value = "";
+    if (dt) dt.ajax.reload();
+});
+loadUsersFilter().then(initDataTable);
+</script>
+{% endblock %}

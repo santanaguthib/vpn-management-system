@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h2>Dashboard</h2>
+<p class="small text-danger mb-2" id="dash-api-err" style="display:none"></p>
+<div class="row g-3">
+    <div class="col-md-3"><div class="card p-3"><div>Активные подключения</div><h3 id="active_connections">0</h3></div></div>
+    <div class="col-md-3"><div class="card p-3"><div>Пользователи</div><h3 id="users_count">0</h3></div></div>
+    <div class="col-md-3"><div class="card p-3"><div>События 24ч</div><h3 id="events_count">0</h3></div></div>
+    <div class="col-md-3"><div class="card p-3"><div>OpenVPN</div><h3 id="openvpn_status">-</h3></div></div>
+</div>
+<div class="row mt-4">
+    <div class="col-lg-8">
+        <div class="card p-3">
+            <h5 class="card-title">Подключения за 7 дней</h5>
+            <canvas id="chartConnections" height="100"></canvas>
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="card p-3">
+            <h5 class="card-title">Последние события</h5>
+            <ul class="list-group list-group-flush small" id="recent-events"></ul>
+        </div>
+    </div>
+</div>
+<div class="row mt-4">
+    <div class="col-lg-6">
+        <div class="card p-3">
+            <h5 class="card-title">Топ-5 пользователей (7 дней)</h5>
+            <div class="table-responsive">
+                <table class="table table-sm mb-0">
+                    <thead><tr><th>User</th><th>Сессии</th><th>Трафик</th><th>Последнее подключение</th></tr></thead>
+                    <tbody id="top-users"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+let chart;
+function setDashErr(msg) {
+    const el = document.getElementById("dash-api-err");
+    if (!el) return;
+    if (msg) {
+        el.textContent = msg;
+        el.style.display = "block";
+    } else {
+        el.textContent = "";
+        el.style.display = "none";
+    }
+}
+function formatBytesSimple(bytes) {
+    const b = Number(bytes || 0);
+    if (!Number.isFinite(b) || b <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), units.length - 1);
+    return `${(b / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+}
+async function refreshStats() {
+    const res = await fetch("/api/dashboard/stats", { credentials: "same-origin" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) {
+        setDashErr(window.apiErrorText(json, "Ошибка загрузки статистики"));
+        return;
+    }
+    setDashErr("");
+    const s = json.data;
+    document.getElementById("active_connections").textContent = s.active_connections;
+    document.getElementById("users_count").textContent = s.users_count;
+    document.getElementById("events_count").textContent = s.security_events_24h;
+    document.getElementById("openvpn_status").textContent = s.openvpn_running ? "Работает" : "Остановлен";
+}
+async function refreshChart() {
+    const res = await fetch("/api/dashboard/chart-data", { credentials: "same-origin" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) return;
+    const labels = (json.data || []).map(r => r.d);
+    const values = (json.data || []).map(r => r.cnt);
+    if (chart) chart.destroy();
+    chart = new Chart(document.getElementById("chartConnections"), {
+        type: "line",
+        data: { labels, datasets: [{ label: "Подключения", data: values, borderColor: "#0d6efd", tension: 0.2 }] },
+        options: { responsive: true, scales: { y: { beginAtZero: true } } }
+    });
+}
+async function refreshRecent() {
+    const res = await fetch("/api/dashboard/recent-events", { credentials: "same-origin" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) return;
+    const ul = document.getElementById("recent-events");
+    ul.innerHTML = "";
+    (json.data || []).forEach(e => {
+        const li = document.createElement("li");
+        li.className = "list-group-item";
+        li.textContent = `${e.event_type} (${e.severity}) — ${e.description || ""}`.slice(0, 120);
+        ul.appendChild(li);
+    });
+}
+async function refreshTopUsers() {
+    const res = await fetch("/api/dashboard/top-users", { credentials: "same-origin" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) return;
+    const tbody = document.getElementById("top-users");
+    tbody.innerHTML = "";
+    (json.data || []).forEach(r => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${r.username || ""}</td><td>${r.sessions ?? 0}</td><td>${formatBytesSimple(r.traffic)}</td><td>${r.last_connection || ""}</td>`;
+        tbody.appendChild(tr);
+    });
+}
+window.addEventListener("vpn-live-update", (ev) => {
+    const d = ev.detail || {};
+    if (d.active_connections === undefined) return;
+    document.getElementById("active_connections").textContent = d.active_connections;
+    document.getElementById("users_count").textContent = d.users_count;
+    document.getElementById("events_count").textContent = d.security_events_24h;
+    document.getElementById("openvpn_status").textContent = d.openvpn_running ? "Работает" : "Остановлен";
+});
+refreshStats();
+refreshChart();
+refreshRecent();
+refreshTopUsers();
+setInterval(refreshStats, 10000);
+setInterval(refreshChart, 60000);
+setInterval(refreshRecent, 60000);
+setInterval(refreshTopUsers, 60000);
+</script>
+{% endblock %}

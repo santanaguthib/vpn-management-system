@@ -1,0 +1,32 @@
+# --- Секреты и локальная конфигурация ---
+.env
+.env.*.local
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# --- Логи и сгенерированные отчёты ---
+logs/
+
+# --- EasyRSA / PKI (локальная копия EasyRSA; не коммитить) ---
+easy-rsa-work/
+
+# --- OpenVPN: рантайм-файлы (не шаблоны) ---
+openvpn/openvpn-status.log
+openvpn/ipp.txt
+
+# --- IDE / ОС ---
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+Desktop.ini

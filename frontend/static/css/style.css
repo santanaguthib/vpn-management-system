@@ -1,0 +1,19 @@
+body {
+    background-color: #f1f5f9;
+}
+
+.sidebar {
+    min-height: calc(100vh - 56px);
+}
+
+aside .nav-link {
+    color: #334155;
+}
+aside .nav-link:hover {
+    background: #e2e8f0;
+    color: #0d6efd;
+}
+
+.card {
+    border: none;
+}
