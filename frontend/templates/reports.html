@@ -1,0 +1,202 @@
+{% extends "base.html" %}
+{% block title %}Отчёты{% endblock %}
+{% block content %}
+<h2 class="mb-3"><i class="fa-solid fa-file-lines me-2"></i>Отчёты</h2>
+<div class="card shadow-sm mb-4">
+    <div class="card-body">
+        <h5 class="card-title">Сгенерировать</h5>
+        <div class="row g-3">
+            <div class="col-md-6">
+                <label class="form-label">Тип</label>
+                <select class="form-select" id="r-type">
+                    <option value="daily">Ежедневный (агрегат за 24 ч)</option>
+                    <option value="weekly">Еженедельный</option>
+                    <option value="monthly">Месячный</option>
+                    <option value="user">По пользователю</option>
+                    <option value="security">По безопасности</option>
+                </select>
+            </div>
+            <div class="col-md-6" id="wrap-user" style="display:none">
+                <label class="form-label">Пользователь</label>
+                <select class="form-select" id="r-user"></select>
+            </div>
+            <div class="col-md-6" id="wrap-dates" style="display:none">
+                <label class="form-label">С</label>
+                <input type="datetime-local" class="form-control" id="r-start">
+            </div>
+            <div class="col-md-6" id="wrap-dates2" style="display:none">
+                <label class="form-label">По</label>
+                <input type="datetime-local" class="form-control" id="r-end">
+            </div>
+            <div class="col-12">
+                <label class="form-label small text-muted mb-1">Форматы экспорта</label>
+                <div class="d-flex flex-wrap gap-3">
+                    <div class="form-check"><input class="form-check-input" type="checkbox" id="fmt-csv" checked><label class="form-check-label" for="fmt-csv">CSV</label></div>
+                    <div class="form-check"><input class="form-check-input" type="checkbox" id="fmt-json"><label class="form-check-label" for="fmt-json">JSON</label></div>
+                    <div class="form-check"><input class="form-check-input" type="checkbox" id="fmt-pdf" checked><label class="form-check-label" for="fmt-pdf">PDF</label></div>
+                </div>
+            </div>
+        </div>
+        <button type="button" class="btn btn-primary mt-3" id="r-gen"><i class="fa-solid fa-play me-1"></i>Сгенерировать</button>
+        <pre class="bg-dark text-light p-3 rounded mt-3 small mb-0" id="r-out" style="display:none;max-height:220px;overflow:auto"></pre>
+        <div class="mt-3" id="r-preview" style="display:none"></div>
+    </div>
+</div>
+<div class="card shadow-sm">
+    <div class="card-header fw-semibold">Файлы в каталоге reports</div>
+    <div class="card-body table-responsive p-0">
+        <table class="table table-sm mb-0">
+            <thead><tr><th>Файл</th><th>Тип</th><th>Создан</th><th>Размер</th><th></th></tr></thead>
+            <tbody id="r-list"></tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function jsonHeaders() {
+    return window.apiJsonHeaders();
+}
+function esc(s) {
+    return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;");
+}
+function fmtBytes(n) {
+    const b = Number(n || 0);
+    if (!b) return "0 B";
+    const units = ["B","KB","MB","GB","TB"];
+    const i = Math.min(Math.floor(Math.log(b)/Math.log(1024)), units.length-1);
+    return `${(b / Math.pow(1024, i)).toFixed(i ? 2 : 0)} ${units[i]}`;
+}
+function renderTable(title, rows, cols) {
+    if (!rows || !rows.length) return `<h6>${esc(title)}</h6><p class="text-muted small">Нет данных</p>`;
+    const head = cols.map(c => `<th>${esc(c.label)}</th>`).join("");
+    const body = rows.map(r => `<tr>${cols.map(c => `<td>${esc(c.format ? c.format(r[c.key], r) : r[c.key])}</td>`).join("")}</tr>`).join("");
+    return `<h6 class="mt-3">${esc(title)}</h6><div class="table-responsive"><table class="table table-sm table-striped"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+function renderPreview(type, data) {
+    const el = document.getElementById("r-preview");
+    if (!data) { el.style.display = "none"; return; }
+    let html = "";
+    if (type === "daily" || type === "weekly" || type === "monthly") {
+        html += `<div class="row g-2">
+            <div class="col-md-3"><div class="card p-2"><div class="small text-muted">Подключений</div><b>${esc(data.total_connections)}</b></div></div>
+            <div class="col-md-3"><div class="card p-2"><div class="small text-muted">Уникальные пользователи</div><b>${esc(data.unique_users)}</b></div></div>
+            <div class="col-md-3"><div class="card p-2"><div class="small text-muted">Трафик</div><b>${esc(fmtBytes(data.total_traffic))}</b></div></div>
+            <div class="col-md-3"><div class="card p-2"><div class="small text-muted">Средняя длит. (сек)</div><b>${esc(Number(data.avg_duration_sec || 0).toFixed(1))}</b></div></div>
+        </div>`;
+        html += renderTable("Топ пользователей", data.top_users || [], [
+            { key: "username", label: "User" },
+            { key: "sessions", label: "Сессии" },
+            { key: "traffic", label: "Трафик", format: (v) => fmtBytes(v) },
+            { key: "last_connection", label: "Последнее подключение" },
+        ]);
+        html += renderTable("События безопасности по типам", data.security_by_type || [], [
+            { key: "event_type", label: "Тип" }, { key: "cnt", label: "Count" }
+        ]);
+    } else if (type === "user") {
+        html += `<h6>Пользователь: ${esc(data.user?.username || "N/A")}</h6>`;
+        html += `<p class="small mb-1">Email: ${esc(data.user?.email || "")}</p>`;
+        html += `<p class="small mb-2">Сессий: ${esc(data.traffic?.sessions || 0)} | TX: ${esc(fmtBytes(data.traffic?.bytes_sent || 0))} | RX: ${esc(fmtBytes(data.traffic?.bytes_received || 0))}</p>`;
+        html += renderTable("События безопасности", data.security_events || [], [
+            { key: "event_time", label: "Время" }, { key: "event_type", label: "Тип" }, { key: "severity", label: "Severity" }, { key: "description", label: "Описание" }
+        ]);
+    } else if (type === "security") {
+        html += renderTable("По типам", data.by_type || [], [{ key: "event_type", label: "Тип" }, { key: "cnt", label: "Count" }]);
+        html += renderTable("По severity", data.by_severity || [], [{ key: "severity", label: "Severity" }, { key: "cnt", label: "Count" }]);
+    }
+    el.innerHTML = html || "<p class='text-muted small'>Нет данных для предпросмотра</p>";
+    el.style.display = "block";
+}
+async function loadUsersSel() {
+    const res = await fetch("/api/users", { credentials: "same-origin" });
+    const j = await res.json();
+    const sel = document.getElementById("r-user");
+    sel.innerHTML = "";
+    (j.data || []).forEach(u => {
+        const o = document.createElement("option");
+        o.value = u.user_id;
+        o.textContent = u.username;
+        sel.appendChild(o);
+    });
+}
+function defaultFormats(type) {
+    if (type === "user" || type === "security") return { csv: false, json: true, pdf: true };
+    return { csv: true, json: false, pdf: true };
+}
+function applyDefaultFormats() {
+    const t = document.getElementById("r-type").value;
+    const d = defaultFormats(t);
+    document.getElementById("fmt-csv").checked = d.csv;
+    document.getElementById("fmt-json").checked = d.json;
+    document.getElementById("fmt-pdf").checked = d.pdf;
+}
+function toggleFields() {
+    const t = document.getElementById("r-type").value;
+    document.getElementById("wrap-user").style.display = t === "user" ? "block" : "none";
+    const needDates = t === "user" || t === "security";
+    document.getElementById("wrap-dates").style.display = needDates ? "block" : "none";
+    document.getElementById("wrap-dates2").style.display = needDates ? "block" : "none";
+    applyDefaultFormats();
+}
+function selectedFormats() {
+    const out = [];
+    if (document.getElementById("fmt-csv").checked) out.push("csv");
+    if (document.getElementById("fmt-json").checked) out.push("json");
+    if (document.getElementById("fmt-pdf").checked) out.push("pdf");
+    const t = document.getElementById("r-type").value;
+    if (!out.length) return defaultFormats(t).csv ? ["csv"] : (defaultFormats(t).json ? ["json"] : ["csv"]);
+    return out;
+}
+document.getElementById("r-type").addEventListener("change", toggleFields);
+async function loadList() {
+    const res = await fetch("/api/reports", { credentials: "same-origin" });
+    const j = await res.json();
+    const tb = document.getElementById("r-list");
+    tb.innerHTML = "";
+    (j.data || []).forEach(r => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${esc(r.filename)}</td><td>${esc(r.type)}</td><td>${esc(r.created)}</td><td>${esc(fmtBytes(r.size))}</td>
+            <td><a class="btn btn-sm btn-outline-primary" href="/api/reports/${encodeURIComponent(r.filename)}/download">Скачать</a>
+            <button class="btn btn-sm btn-outline-danger btn-rm" data-f="${r.filename}">Удалить</button></td>`;
+        tr.querySelector(".btn-rm").addEventListener("click", async () => {
+            if (!confirm("Удалить файл?")) return;
+            await fetch("/api/reports/" + encodeURIComponent(r.filename), {
+                method: "DELETE",
+                credentials: "same-origin",
+                headers: window.apiCsrfHeaders()
+            });
+            loadList();
+        });
+        tb.appendChild(tr);
+    });
+}
+document.getElementById("r-gen").addEventListener("click", async () => {
+    const type = document.getElementById("r-type").value;
+    const body = { type, formats: selectedFormats() };
+    if (type === "user") body.user_id = parseInt(document.getElementById("r-user").value, 10);
+    if (type === "user" || type === "security") {
+        body.start_date = document.getElementById("r-start").value;
+        body.end_date = document.getElementById("r-end").value;
+    }
+    const res = await fetch("/api/reports/generate", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: jsonHeaders(),
+        body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => ({}));
+    const out = document.getElementById("r-out");
+    out.style.display = "block";
+    out.textContent = JSON.stringify(j, null, 2);
+    if (!res.ok || !j.success) {
+        alert(window.apiErrorText(j, "Ошибка генерации отчёта"));
+        return;
+    }
+    renderPreview(type, (j.data || {}).report || null);
+    loadList();
+});
+loadUsersSel();
+toggleFields();
+loadList();
+</script>
+{% endblock %}

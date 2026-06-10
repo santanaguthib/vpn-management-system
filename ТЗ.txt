@@ -1,0 +1,2459 @@
+================================================================================
+ТЕХНИЧЕСКОЕ ЗАДАНИЕ
+Автоматизированная система администрирования VPN 
+с функциями аудита и контроля доступа
+================================================================================
+
+ОБЩЕЕ ОПИСАНИЕ ПРОЕКТА
+================================================================================
+
+Разработать систему управления VPN-сервером на базе OpenVPN Community Edition
+с веб-интерфейсом администратора, базой данных MS SQL Server и модулями
+автоматического мониторинга и анализа безопасности.
+
+ЦЕЛЬ ПРОЕКТА: Автоматизировать процесс администрирования VPN, упростить
+управление пользователями, обеспечить постоянный контроль безопасности и
+автоматическую генерацию отчётов.
+
+КОМПОНЕНТЫ СИСТЕМЫ:
+1. VPN-сервер OpenVPN (настройка существующего решения)
+2. База данных MS SQL Server (разработка схемы)
+3. Backend на Python + Flask (разработка логики)
+4. Web-интерфейс администратора (разработка UI)
+5. Модули мониторинга и анализа (разработка алгоритмов)
+
+================================================================================
+1. БАЗА ДАННЫХ (MS SQL SERVER)
+================================================================================
+
+НАЗВАНИЕ БД: VPN_Management
+
+ТАБЛИЦА: Users
+--------------------------------------------------
+Колонка                  Тип данных              Описание
+--------------------------------------------------
+user_id                  INT PRIMARY KEY         Уникальный ID (автоинкремент)
+                         IDENTITY(1,1)
+username                 VARCHAR(50) UNIQUE      Имя пользователя VPN
+                         NOT NULL
+email                    VARCHAR(100)            Email пользователя
+password_hash            VARCHAR(255)            Хеш пароля для веб-панели
+vpn_certificate_path     VARCHAR(255)            Путь к .ovpn файлу
+is_active                BIT DEFAULT 1           Активен ли пользователь
+created_at               DATETIME                Дата создания
+                         DEFAULT GETDATE()
+updated_at               DATETIME                Дата последнего обновления
+last_login               DATETIME                Последний вход
+role                     VARCHAR(20)             Роль: admin или user
+                         DEFAULT 'user'
+
+ИНДЕКСЫ:
+- PRIMARY KEY на user_id
+- UNIQUE INDEX на username
+- INDEX на email
+
+--------------------------------------------------
+
+ТАБЛИЦА: ConnectionLogs
+--------------------------------------------------
+Колонка                  Тип данных              Описание
+--------------------------------------------------
+log_id                   INT PRIMARY KEY         Уникальный ID
+                         IDENTITY(1,1)
+user_id                  INT FOREIGN KEY         Ссылка на Users(user_id)
+                         REFERENCES Users
+connection_time          DATETIME NOT NULL       Время подключения
+disconnection_time       DATETIME                Время отключения
+ip_address               VARCHAR(45)             IP адрес клиента
+vpn_ip_address           VARCHAR(45)             Выданный VPN IP
+bytes_sent               BIGINT DEFAULT 0        Отправлено байт
+bytes_received           BIGINT DEFAULT 0        Получено байт
+status                   VARCHAR(20)             connected/disconnected/failed
+connection_duration      INT                     Длительность в секундах
+
+ИНДЕКСЫ:
+- PRIMARY KEY на log_id
+- FOREIGN KEY на user_id
+- INDEX на connection_time
+- INDEX на status
+
+--------------------------------------------------
+
+ТАБЛИЦА: SecurityEvents
+--------------------------------------------------
+Колонка                  Тип данных              Описание
+--------------------------------------------------
+event_id                 INT PRIMARY KEY         Уникальный ID
+                         IDENTITY(1,1)
+user_id                  INT FOREIGN KEY         Ссылка на пользователя
+                         REFERENCES Users        (NULL для системных событий)
+event_type               VARCHAR(50)             Тип события:
+                                                 - failed_login
+                                                 - suspicious_activity
+                                                 - multiple_connections
+                                                 - night_connection
+                                                 - high_traffic
+                                                 - certificate_expired
+severity                 VARCHAR(20)             low/medium/high/critical
+description              TEXT                    Описание события
+ip_address               VARCHAR(45)             IP адрес
+event_time               DATETIME                Время события
+                         DEFAULT GETDATE()
+is_read                  BIT DEFAULT 0           Прочитано ли событие
+
+ИНДЕКСЫ:
+- PRIMARY KEY на event_id
+- FOREIGN KEY на user_id
+- INDEX на event_type
+- INDEX на severity
+- INDEX на event_time
+
+--------------------------------------------------
+
+ТАБЛИЦА: Settings
+--------------------------------------------------
+Колонка                  Тип данных              Описание
+--------------------------------------------------
+setting_id               INT PRIMARY KEY         Уникальный ID
+                         IDENTITY(1,1)
+setting_name             VARCHAR(100) UNIQUE     Название настройки
+setting_value            TEXT                    Значение настройки
+description              TEXT                    Описание настройки
+updated_at               DATETIME                Дата обновления
+                         DEFAULT GETDATE()
+
+ПРИМЕРЫ НАСТРОЕК:
+- max_simultaneous_connections = 3
+- night_hours_start = 23
+- night_hours_end = 6
+- max_traffic_gb_per_session = 10
+- failed_login_threshold = 5
+- certificate_expiry_warning_days = 7
+
+ИНДЕКСЫ:
+- PRIMARY KEY на setting_id
+- UNIQUE INDEX на setting_name
+
+--------------------------------------------------
+
+SQL СКРИПТ СОЗДАНИЯ БД: database/init_database.sql
+
+CREATE DATABASE VPN_Management;
+GO
+
+USE VPN_Management;
+GO
+
+CREATE TABLE Users (
+    user_id INT PRIMARY KEY IDENTITY(1,1),
+    username VARCHAR(50) UNIQUE NOT NULL,
+    email VARCHAR(100),
+    password_hash VARCHAR(255),
+    vpn_certificate_path VARCHAR(255),
+    is_active BIT DEFAULT 1,
+    created_at DATETIME DEFAULT GETDATE(),
+    updated_at DATETIME,
+    last_login DATETIME,
+    role VARCHAR(20) DEFAULT 'user'
+);
+
+CREATE TABLE ConnectionLogs (
+    log_id INT PRIMARY KEY IDENTITY(1,1),
+    user_id INT FOREIGN KEY REFERENCES Users(user_id),
+    connection_time DATETIME NOT NULL,
+    disconnection_time DATETIME,
+    ip_address VARCHAR(45),
+    vpn_ip_address VARCHAR(45),
+    bytes_sent BIGINT DEFAULT 0,
+    bytes_received BIGINT DEFAULT 0,
+    status VARCHAR(20),
+    connection_duration INT
+);
+
+CREATE TABLE SecurityEvents (
+    event_id INT PRIMARY KEY IDENTITY(1,1),
+    user_id INT FOREIGN KEY REFERENCES Users(user_id),
+    event_type VARCHAR(50),
+    severity VARCHAR(20),
+    description TEXT,
+    ip_address VARCHAR(45),
+    event_time DATETIME DEFAULT GETDATE(),
+    is_read BIT DEFAULT 0
+);
+
+CREATE TABLE Settings (
+    setting_id INT PRIMARY KEY IDENTITY(1,1),
+    setting_name VARCHAR(100) UNIQUE,
+    setting_value TEXT,
+    description TEXT,
+    updated_at DATETIME DEFAULT GETDATE()
+);
+
+-- Вставка дефолтных настроек
+INSERT INTO Settings (setting_name, setting_value, description) VALUES
+('max_simultaneous_connections', '3', 'Максимум одновременных подключений'),
+('night_hours_start', '23', 'Начало ночного времени'),
+('night_hours_end', '6', 'Конец ночного времени'),
+('max_traffic_gb_per_session', '10', 'Максимум трафика в ГБ за сессию'),
+('failed_login_threshold', '5', 'Порог неудачных попыток входа'),
+('certificate_expiry_warning_days', '7', 'За сколько дней предупреждать об истечении');
+
+-- Создание админа по умолчанию (пароль: admin123)
+INSERT INTO Users (username, email, password_hash, role, is_active) VALUES
+('admin', 'admin@example.com', 'hash_here', 'admin', 1);
+
+GO
+
+================================================================================
+2. BACKEND (PYTHON + FLASK)
+================================================================================
+
+ТЕХНОЛОГИЧЕСКИЙ СТЕК:
+--------------------------------------------------
+- Python 3.8+
+- Flask 2.x (веб-фреймворк)
+- pyodbc или pymssql (подключение к MS SQL Server)
+- cryptography (работа с сертификатами)
+- bcrypt (хеширование паролей)
+- APScheduler (планировщик задач)
+- Flask-CORS (для API)
+- python-dotenv (переменные окружения)
+
+REQUIREMENTS.TXT:
+--------------------------------------------------
+Flask==2.3.0
+pyodbc==4.0.39
+bcrypt==4.0.1
+cryptography==41.0.0
+APScheduler==3.10.1
+Flask-CORS==4.0.0
+python-dotenv==1.0.0
+Werkzeug==2.3.0
+
+--------------------------------------------------
+
+СТРУКТУРА ПРОЕКТА:
+--------------------------------------------------
+vpn-management-system/
+│
+├── backend/
+│   ├── main.py                    # Точка входа
+│   ├── config.py                  # Конфигурация
+│   ├── requirements.txt           # Зависимости
+│   │
+│   ├── modules/
+│   │   ├── __init__.py
+│   │   ├── database.py            # Работа с БД
+│   │   ├── user_manager.py        # Управление пользователями
+│   │   ├── vpn_monitor.py         # Мониторинг VPN
+│   │   ├── security_analyzer.py   # Анализ безопасности
+│   │   ├── report_generator.py    # Генерация отчётов
+│   │   ├── notification_manager.py # Уведомления
+│   │   └── openvpn_controller.py  # Управление OpenVPN
+│   │
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── routes.py              # API endpoints
+│   │   └── auth.py                # Аутентификация
+│   │
+│   ├── scheduler.py               # Планировщик задач
+│   │
+│   └── utils/
+│       ├── __init__.py
+│       ├── logger.py              # Логирование
+│       └── validators.py          # Валидация
+│
+├── frontend/
+│   ├── static/
+│   │   ├── css/
+│   │   │   └── style.css
+│   │   ├── js/
+│   │   │   ├── main.js
+│   │   │   └── charts.js
+│   │   └── img/
+│   │
+│   └── templates/
+│       ├── base.html
+│       ├── login.html
+│       ├── dashboard.html
+│       ├── users.html
+│       ├── connections.html
+│       ├── logs.html
+│       ├── security.html
+│       ├── reports.html
+│       └── settings.html
+│
+├── database/
+│   └── init_database.sql
+│
+├── openvpn/
+│   └── server.conf.template
+│
+├── logs/
+│
+├── docs/
+│   ├── README.md
+│   ├── INSTALL.md
+│   └── USER_MANUAL.md
+│
+└── .env                           # Переменные окружения
+
+--------------------------------------------------
+
+ФАЙЛ КОНФИГУРАЦИИ (.env):
+--------------------------------------------------
+# База данных
+DB_SERVER=localhost
+DB_NAME=VPN_Management
+DB_USER=sa
+DB_PASSWORD=your_password
+
+# Flask
+FLASK_SECRET_KEY=your_secret_key_here
+FLASK_HOST=0.0.0.0
+FLASK_PORT=5000
+FLASK_DEBUG=False
+
+# OpenVPN пути
+OPENVPN_CONFIG_PATH=/etc/openvpn/server.conf
+OPENVPN_STATUS_LOG=/var/log/openvpn/openvpn-status.log
+OPENVPN_EASY_RSA_PATH=/etc/openvpn/easy-rsa
+OPENVPN_CLIENT_CONFIGS=/etc/openvpn/client-configs
+
+# Настройки безопасности
+MAX_SIMULTANEOUS_CONNECTIONS=3
+NIGHT_HOURS_START=23
+NIGHT_HOURS_END=6
+MAX_TRAFFIC_GB=10
+FAILED_LOGIN_THRESHOLD=5
+
+--------------------------------------------------
+
+================================================================================
+3. МОДУЛИ BACKEND (ДЕТАЛЬНОЕ ОПИСАНИЕ)
+================================================================================
+
+МОДУЛЬ: database.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Управление подключением к MS SQL Server и выполнение запросов
+
+ФУНКЦИИ:
+
+def get_connection():
+    """
+    Создаёт и возвращает подключение к БД
+    
+    Returns:
+        connection: объект подключения pyodbc
+    
+    Raises:
+        Exception: если не удалось подключиться
+    """
+
+def execute_query(query, params=None):
+    """
+    Выполняет SQL запрос без возврата данных (INSERT, UPDATE, DELETE)
+    
+    Args:
+        query (str): SQL запрос
+        params (tuple): параметры запроса
+    
+    Returns:
+        bool: True если успешно
+    """
+
+def fetch_one(query, params=None):
+    """
+    Выполняет SELECT и возвращает одну запись
+    
+    Args:
+        query (str): SQL запрос
+        params (tuple): параметры
+    
+    Returns:
+        dict: словарь с данными или None
+    """
+
+def fetch_all(query, params=None):
+    """
+    Выполняет SELECT и возвращает все записи
+    
+    Args:
+        query (str): SQL запрос
+        params (tuple): параметры
+    
+    Returns:
+        list: список словарей с данными
+    """
+
+def insert_record(table, data):
+    """
+    Вставляет запись в таблицу
+    
+    Args:
+        table (str): название таблицы
+        data (dict): данные для вставки
+    
+    Returns:
+        int: ID вставленной записи
+    """
+
+def update_record(table, record_id, data, id_column='id'):
+    """
+    Обновляет запись в таблице
+    
+    Args:
+        table (str): название таблицы
+        record_id (int): ID записи
+        data (dict): данные для обновления
+        id_column (str): название колонки ID
+    
+    Returns:
+        bool: True если успешно
+    """
+
+def delete_record(table, record_id, id_column='id'):
+    """
+    Удаляет запись из таблицы
+    
+    Args:
+        table (str): название таблицы
+        record_id (int): ID записи
+        id_column (str): название колонки ID
+    
+    Returns:
+        bool: True если успешно
+    """
+
+ЛОГИКА:
+- Использовать connection pooling
+- Все запросы параметризованные (защита от SQL injection)
+- Автоматическое закрытие соединений
+- Логирование всех ошибок БД
+- Обработка исключений
+
+--------------------------------------------------
+
+МОДУЛЬ: user_manager.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Управление пользователями VPN
+
+ФУНКЦИИ:
+
+def create_user(username, email, role='user'):
+    """
+    Создаёт нового пользователя и генерирует VPN сертификат
+    
+    Args:
+        username (str): имя пользователя (3-50 символов, только латиница)
+        email (str): email
+        role (str): 'admin' или 'user'
+    
+    Returns:
+        dict: {
+            'success': bool,
+            'user_id': int,
+            'ovpn_path': str,  # путь к .ovpn файлу
+            'message': str
+        }
+    
+    Процесс:
+    1. Валидация username и email
+    2. Проверка уникальности username
+    3. Генерация случайного пароля для веб-панели
+    4. Хеширование пароля (bcrypt)
+    5. Вставка в таблицу Users
+    6. Вызов generate_vpn_certificate()
+    7. Обновление vpn_certificate_path в БД
+    8. Логирование действия
+    """
+
+def generate_vpn_certificate(username):
+    """
+    Генерирует VPN сертификат и .ovpn файл для пользователя
+    
+    Args:
+        username (str): имя пользователя
+    
+    Returns:
+        str: путь к созданному .ovpn файлу
+    
+    Процесс:
+    1. Переход в директорию easy-rsa
+    2. Выполнение: ./easyrsa gen-req {username} nopass
+    3. Подписание: ./easyrsa sign-req client {username}
+    4. Копирование ca.crt, {username}.crt, {username}.key
+    5. Генерация .ovpn файла из шаблона
+    6. Встраивание сертификатов в .ovpn
+    7. Сохранение в /etc/openvpn/client-configs/{username}.ovpn
+    """
+
+def activate_user(user_id):
+    """
+    Активирует пользователя (is_active = 1)
+    
+    Args:
+        user_id (int): ID пользователя
+    
+    Returns:
+        bool: True если успешно
+    """
+
+def deactivate_user(user_id):
+    """
+    Деактивирует пользователя и отзывает сертификат
+    
+    Args:
+        user_id (int): ID пользователя
+    
+    Returns:
+        bool: True если успешно
+    
+    Процесс:
+    1. Установка is_active = 0
+    2. Вызов revoke_certificate()
+    3. Принудительное отключение если подключён
+    4. Запись события в SecurityEvents
+    """
+
+def delete_user(user_id):
+    """
+    Удаляет пользователя и все связанные данные
+    
+    Args:
+        user_id (int): ID пользователя
+    
+    Returns:
+        bool: True если успешно
+    
+    Процесс:
+    1. Получение username по user_id
+    2. Деактивация пользователя
+    3. Удаление .ovpn файла
+    4. Удаление записи из Users (каскадно удалятся логи)
+    5. Логирование
+    """
+
+def update_user(user_id, **kwargs):
+    """
+    Обновляет данные пользователя
+    
+    Args:
+        user_id (int): ID пользователя
+        **kwargs: поля для обновления (email, role и т.д.)
+    
+    Returns:
+        bool: True если успешно
+    """
+
+def get_user_info(user_id):
+    """
+    Получает полную информацию о пользователе
+    
+    Args:
+        user_id (int): ID пользователя
+    
+    Returns:
+        dict: данные пользователя
+    """
+
+def list_all_users(active_only=False):
+    """
+    Возвращает список всех пользователей
+    
+    Args:
+        active_only (bool): только активные пользователи
+    
+    Returns:
+        list: список пользователей
+    """
+
+def search_users(query):
+    """
+    Поиск пользователей по username или email
+    
+    Args:
+        query (str): поисковый запрос
+    
+    Returns:
+        list: найденные пользователи
+    """
+
+def change_password(user_id, new_password):
+    """
+    Изменяет пароль для входа в веб-панель
+    
+    Args:
+        user_id (int): ID пользователя
+        new_password (str): новый пароль
+    
+    Returns:
+        bool: True если успешно
+    """
+
+ВАЛИДАЦИЯ:
+- username: 3-50 символов, только a-z, A-Z, 0-9, _, -
+- email: валидный email формат
+- password: минимум 8 символов
+
+--------------------------------------------------
+
+МОДУЛЬ: vpn_monitor.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Мониторинг активных VPN подключений
+
+ФУНКЦИИ:
+
+def parse_openvpn_status():
+    """
+    Парсит файл openvpn-status.log
+    
+    Returns:
+        dict: {
+            'client_list': [
+                {
+                    'common_name': str,  # username
+                    'real_address': str,  # IP:port клиента
+                    'virtual_address': str,  # VPN IP
+                    'bytes_received': int,
+                    'bytes_sent': int,
+                    'connected_since': datetime
+                },
+                ...
+            ],
+            'routing_table': [...],
+            'updated': datetime
+        }
+    
+    Формат openvpn-status.log:
+    
+    OpenVPN CLIENT LIST
+    Common Name,Real Address,Bytes Received,Bytes Sent,Connected Since
+    user1,192.168.1.100:51234,12345678,87654321,2024-04-25 14:30:25
+    
+    ROUTING TABLE
+    Virtual Address,Common Name,Real Address,Last Ref
+    10.8.0.6,user1,192.168.1.100:51234,2024-04-25 14:30:25
+    """
+
+def get_active_connections():
+    """
+    Возвращает список активных подключений с данными пользователей из БД
+    
+    Returns:
+        list: [
+            {
+                'user_id': int,
+                'username': str,
+                'email': str,
+                'real_ip': str,
+                'vpn_ip': str,
+                'bytes_sent': int,
+                'bytes_received': int,
+                'connected_since': datetime,
+                'duration': int  # в секундах
+            },
+            ...
+        ]
+    """
+
+def get_connection_details(username):
+    """
+    Детальная информация о подключении пользователя
+    
+    Args:
+        username (str): имя пользователя
+    
+    Returns:
+        dict: детали подключения или None
+    """
+
+def monitor_connections():
+    """
+    Основной цикл мониторинга (запускается в отдельном потоке)
+    
+    Процесс:
+    1. Каждые 30 секунд парсит openvpn-status.log
+    2. Сравнивает с предыдущим состоянием
+    3. Обнаруживает новые подключения → record_connection()
+    4. Обнаруживает отключения → record_disconnection()
+    5. Обновляет трафик для активных подключений
+    """
+
+def record_connection(connection_data):
+    """
+    Записывает новое подключение в ConnectionLogs
+    
+    Args:
+        connection_data (dict): данные подключения
+    
+    Returns:
+        int: log_id созданной записи
+    
+    Процесс:
+    1. Получить user_id по username
+    2. Вставить запись в ConnectionLogs со статусом 'connected'
+    3. Проверить количество одновременных подключений пользователя
+    4. Если превышен лимит → вызвать security_analyzer
+    """
+
+def record_disconnection(username):
+    """
+    Обновляет запись при отключении
+    
+    Args:
+        username (str): имя пользователя
+    
+    Процесс:
+    1. Найти активную запись (status='connected')
+    2. Установить disconnection_time = NOW()
+    3. Рассчитать connection_duration
+    4. Установить status = 'disconnected'
+    """
+
+def calculate_traffic(user_id, start_date=None, end_date=None):
+    """
+    Подсчитывает общий трафик пользователя за период
+    
+    Args:
+        user_id (int): ID пользователя
+        start_date (datetime): начало периода
+        end_date (datetime): конец периода
+    
+    Returns:
+        dict: {
+            'bytes_sent': int,
+            'bytes_received': int,
+            'total': int,
+            'sessions_count': int
+        }
+    """
+
+def disconnect_user(username):
+    """
+    Принудительно отключает пользователя от VPN
+    
+    Args:
+        username (str): имя пользователя
+    
+    Returns:
+        bool: True если успешно
+    
+    Процесс:
+    1. Выполнить команду: kill -SIGUSR1 $(cat /var/run/openvpn-{username}.pid)
+       ИЛИ через management interface OpenVPN: kill {username}
+    2. Записать событие в SecurityEvents
+    """
+
+ВАЖНО:
+- Мониторинг должен работать постоянно в фоне (threading или multiprocessing)
+- Обработка случаев, когда файл status.log ещё не создан
+- Корректная обработка временных зон
+
+--------------------------------------------------
+
+МОДУЛЬ: security_analyzer.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Анализ безопасности и выявление подозрительной активности
+
+ФУНКЦИИ:
+
+def detect_suspicious_activity():
+    """
+    Основная функция анализа (вызывается по расписанию каждые 5 минут)
+    
+    Процесс:
+    1. Вызывает все проверки
+    2. Агрегирует результаты
+    3. Записывает события в SecurityEvents
+    
+    Returns:
+        list: список обнаруженных событий
+    """
+
+def check_multiple_connections(user_id):
+    """
+    Проверяет множественные одновременные подключения
+    
+    Args:
+        user_id (int): ID пользователя
+    
+    Returns:
+        dict: {
+            'violation': bool,
+            'count': int,
+            'max_allowed': int,
+            'severity': str
+        }
+    
+    Логика:
+    - Получить MAX_SIMULTANEOUS_CONNECTIONS из Settings
+    - Подсчитать активные подключения пользователя
+    - Если count > max_allowed:
+        - severity = 'high'
+        - Записать событие 'multiple_connections'
+    """
+
+def check_connection_time(user_id):
+    """
+    Проверяет подключения в нерабочее время (ночью)
+    
+    Args:
+        user_id (int): ID пользователя
+    
+    Returns:
+        dict: результат проверки
+    
+    Логика:
+    - Получить night_hours_start и night_hours_end из Settings
+    - Проверить последние подключения пользователя
+    - Если подключение между start и end:
+        - severity = 'low'
+        - Записать событие 'night_connection'
+    """
+
+def check_unusual_traffic(user_id):
+    """
+    Проверяет аномальный объём трафика
+    
+    Args:
+        user_id (int): ID пользователя
+    
+    Returns:
+        dict: результат проверки
+    
+    Логика:
+    - Получить MAX_TRAFFIC_GB из Settings
+    - Проверить активные сессии пользователя
+    - Если (bytes_sent + bytes_received) / 1024^3 > max_traffic_gb:
+        - severity = 'medium'
+        - Записать событие 'high_traffic'
+    """
+
+def check_failed_logins():
+    """
+    Проверяет множественные неудачные попытки входа в веб-панель
+    
+    Returns:
+        list: список IP с подозрительной активностью
+    
+    Логика:
+    - Анализировать логи Flask (неудачные POST /login)
+    - Если с одного IP > FAILED_LOGIN_THRESHOLD попыток за 10 минут:
+        - severity = 'high'
+        - Записать событие 'failed_login'
+        - Заблокировать IP на 1 час (опционально)
+    """
+
+def check_expired_certificates():
+    """
+    Проверяет истекающие/истёкшие сертификаты
+    
+    Returns:
+        list: пользователи с проблемными сертификатами
+    
+    Логика:
+    - Получить список всех сертификатов из easy-rsa/pki/issued/
+    - Прочитать дату истечения из сертификата
+    - Если осталось < 7 дней:
+        - severity = 'low'
+        - Записать событие 'certificate_expiring'
+    - Если уже истёк:
+        - severity = 'medium'
+        - Деактивировать пользователя
+    """
+
+def check_new_ip_address(user_id, ip_address):
+    """
+    Проверяет подключение с нового IP адреса
+    
+    Args:
+        user_id (int): ID пользователя
+        ip_address (str): IP адрес подключения
+    
+    Returns:
+        bool: True если это новый IP
+    
+    Логика:
+    - Получить все IP адреса из ConnectionLogs для user_id
+    - Если ip_address не найден в истории:
+        - severity = 'medium'
+        - Записать событие 'new_ip_connection'
+    """
+
+def log_security_event(event_type, severity, description, user_id=None, ip_address=None):
+    """
+    Записывает событие безопасности в БД
+    
+    Args:
+        event_type (str): тип события
+        severity (str): уровень важности
+        description (str): описание
+        user_id (int): ID пользователя (опционально)
+        ip_address (str): IP адрес (опционально)
+    
+    Returns:
+        int: event_id созданного события
+    """
+
+def get_security_alerts(unread_only=True):
+    """
+    Получает список событий безопасности
+    
+    Args:
+        unread_only (bool): только непрочитанные
+    
+    Returns:
+        list: события безопасности
+    """
+
+def mark_event_as_read(event_id):
+    """
+    Отмечает событие как прочитанное
+    
+    Args:
+        event_id (int): ID события
+    
+    Returns:
+        bool: True если успешно
+    """
+
+ПРАВИЛА АНАЛИЗА:
+--------------------------------------------------
+Тип события                    Условие                           Severity
+--------------------------------------------------
+multiple_connections           > 3 одновременных                 high
+night_connection               23:00 - 06:00                     low
+high_traffic                   > 10GB за сессию                  medium
+failed_login                   > 5 попыток за 10 мин             high
+new_ip_connection              Первое подключение с IP           medium
+certificate_expiring           < 7 дней до истечения             low
+certificate_expired            Сертификат истёк                  medium
+
+--------------------------------------------------
+
+МОДУЛЬ: report_generator.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Генерация отчётов
+
+ФУНКЦИИ:
+
+def generate_daily_report():
+    """
+    Генерирует ежедневный отчёт (за последние 24 часа)
+    
+    Returns:
+        dict: данные отчёта
+    
+    Содержание:
+    - Общее количество подключений
+    - Количество уникальных пользователей
+    - Общий трафик (sent/received)
+    - Средняя длительность сессии
+    - Топ-5 активных пользователей
+    - Количество событий безопасности по типам
+    - График подключений по часам
+    """
+
+def generate_weekly_report():
+    """
+    Генерирует еженедельный отчёт (за последние 7 дней)
+    
+    Дополнительно к daily:
+    - Динамика подключений по дням
+    - Сравнение с предыдущей неделей
+    - Тренды использования
+    """
+
+def generate_monthly_report():
+    """
+    Генерирует месячный отчёт (за последние 30 дней)
+    
+    Дополнительно:
+    - Распределение пользователей по активности
+    - Статистика по дням недели/времени суток
+    - Общие выводы и рекомендации
+    """
+
+def generate_user_activity_report(user_id, start_date, end_date):
+    """
+    Отчёт по активности конкретного пользователя
+    
+    Args:
+        user_id (int): ID пользователя
+        start_date (datetime): начало периода
+        end_date (datetime): конец периода
+    
+    Returns:
+        dict: данные отчёта
+    
+    Содержание:
+    - Информация о пользователе
+    - История подключений
+    - Общий трафик
+    - События безопасности
+    - Используемые IP адреса
+    """
+
+def generate_security_report(start_date, end_date):
+    """
+    Отчёт по событиям безопасности за период
+    
+    Args:
+        start_date (datetime): начало
+        end_date (datetime): конец
+    
+    Returns:
+        dict: данные отчёта
+    
+    Содержание:
+    - Количество событий по типам
+    - Распределение по severity
+    - Топ пользователей с нарушениями
+    - Топ IP адресов с подозрительной активностью
+    - Рекомендации по улучшению безопасности
+    """
+
+def export_to_csv(data, filename):
+    """
+    Экспортирует данные в CSV файл
+    
+    Args:
+        data (list): данные для экспорта
+        filename (str): имя файла
+    
+    Returns:
+        str: путь к созданному файлу
+    """
+
+def export_to_pdf(report_data, filename):
+    """
+    Экспортирует отчёт в PDF (опционально, если останется время)
+    
+    Args:
+        report_data (dict): данные отчёта
+        filename (str): имя файла
+    
+    Returns:
+        str: путь к созданному PDF
+    
+    Использовать: reportlab или weasyprint
+    """
+
+def get_report_list():
+    """
+    Получает список сгенерированных отчётов
+    
+    Returns:
+        list: [{
+            'filename': str,
+            'type': str,
+            'created': datetime,
+            'size': int
+        }]
+    """
+
+--------------------------------------------------
+
+МОДУЛЬ: notification_manager.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Управление уведомлениями
+
+ФУНКЦИИ:
+
+def send_email_notification(to_email, subject, body):
+    """
+    Отправляет email уведомление (ОПЦИОНАЛЬНО - если останется время)
+    
+    Args:
+        to_email (str): получатель
+        subject (str): тема
+        body (str): текст письма
+    
+    Returns:
+        bool: True если отправлено
+    
+    Использовать: smtplib или Flask-Mail
+    """
+
+def log_notification(message, severity='info'):
+    """
+    Записывает уведомление в лог-файл
+    
+    Args:
+        message (str): текст уведомления
+        severity (str): info/warning/error
+    """
+
+def notify_admin_security_event(event):
+    """
+    Уведомляет администратора о событии безопасности
+    
+    Args:
+        event (dict): данные события
+    
+    Логика:
+    - Если severity = 'high' или 'critical':
+        - Отправить email (если настроено)
+        - Записать в отдельный лог security_alerts.log
+        - Показать уведомление в веб-панели
+    """
+
+def notify_certificate_expiration(user_id, days_left):
+    """
+    Уведомляет об истечении сертификата
+    
+    Args:
+        user_id (int): ID пользователя
+        days_left (int): дней до истечения
+    
+    Логика:
+    - Если days_left in [7, 3, 1]:
+        - Отправить email пользователю
+        - Уведомить администратора
+    """
+
+def get_pending_notifications():
+    """
+    Получает список непрочитанных уведомлений для показа в веб-панели
+    
+    Returns:
+        list: уведомления
+    """
+
+--------------------------------------------------
+
+МОДУЛЬ: openvpn_controller.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Управление OpenVPN сервером
+
+ФУНКЦИИ:
+
+def restart_openvpn_service():
+    """
+    Перезапускает службу OpenVPN
+    
+    Returns:
+        bool: True если успешно
+    
+    Команда: sudo systemctl restart openvpn@server
+    """
+
+def reload_configuration():
+    """
+    Перезагружает конфигурацию без полного перезапуска
+    
+    Returns:
+        bool: True если успешно
+    
+    Команда: sudo systemctl reload openvpn@server
+    """
+
+def generate_server_config(params):
+    """
+    Генерирует server.conf для OpenVPN
+    
+    Args:
+        params (dict): параметры конфигурации
+    
+    Returns:
+        str: путь к созданному файлу
+    
+    Параметры:
+    - port: порт (по умолчанию 1194)
+    - protocol: tcp или udp
+    - vpn_subnet: подсеть VPN (например, 10.8.0.0/24)
+    - dns_servers: список DNS серверов
+    - routes: маршруты для проброса
+    """
+
+def generate_client_config(username):
+    """
+    Генерирует .ovpn файл для клиента
+    
+    Args:
+        username (str): имя пользователя
+    
+    Returns:
+        str: путь к .ovpn файлу
+    
+    Процесс:
+    1. Загрузить шаблон client.ovpn.template
+    2. Заменить переменные:
+        - {{SERVER_IP}} - IP адрес сервера
+        - {{PORT}} - порт
+        - {{PROTOCOL}} - tcp/udp
+    3. Встроить сертификаты:
+        <ca>...</ca>
+        <cert>...</cert>
+        <key>...</key>
+        <tls-auth>...</tls-auth>
+    4. Сохранить в /etc/openvpn/client-configs/{username}.ovpn
+    """
+
+def revoke_certificate(username):
+    """
+    Отзывает сертификат пользователя
+    
+    Args:
+        username (str): имя пользователя
+    
+    Returns:
+        bool: True если успешно
+    
+    Процесс:
+    1. cd /etc/openvpn/easy-rsa
+    2. ./easyrsa revoke {username}
+    3. ./easyrsa gen-crl
+    4. Скопировать crl.pem в /etc/openvpn/
+    5. Перезагрузить OpenVPN конфигурацию
+    """
+
+def update_crl():
+    """
+    Обновляет Certificate Revocation List
+    
+    Returns:
+        bool: True если успешно
+    """
+
+def check_openvpn_status():
+    """
+    Проверяет работоспособность OpenVPN службы
+    
+    Returns:
+        dict: {
+            'running': bool,
+            'uptime': int,  # секунд
+            'version': str,
+            'active_clients': int
+        }
+    
+    Команда: sudo systemctl status openvpn@server
+    """
+
+def get_openvpn_version():
+    """
+    Получает версию OpenVPN
+    
+    Returns:
+        str: версия
+    
+    Команда: openvpn --version
+    """
+
+ВАЖНО:
+- Все команды выполнять через subprocess.run()
+- Обрабатывать ошибки выполнения
+- Логировать все операции
+- Проверять права доступа (sudo может требоваться)
+
+--------------------------------------------------
+
+МОДУЛЬ: auth.py
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Аутентификация для веб-панели
+
+ФУНКЦИИ:
+
+def login(username, password):
+    """
+    Аутентифицирует пользователя
+    
+    Args:
+        username (str): имя пользователя
+        password (str): пароль
+    
+    Returns:
+        dict: {
+            'success': bool,
+            'user_id': int,
+            'role': str,
+            'token': str  # session token
+        }
+    
+    Процесс:
+    1. Найти пользователя по username
+    2. Проверить is_active = 1
+    3. Сравнить bcrypt.checkpw(password, password_hash)
+    4. Если совпадает:
+        - Создать Flask session
+        - Обновить last_login в БД
+        - Вернуть success=True
+    5. Если не совпадает:
+        - Записать в лог failed_login
+        - Вернуть success=False
+    """
+
+def logout():
+    """
+    Завершает сессию пользователя
+    
+    Returns:
+        bool: True если успешно
+    """
+
+def check_auth():
+    """
+    Проверяет авторизован ли текущий пользователь
+    
+    Returns:
+        bool: True если авторизован
+    """
+
+def require_auth(func):
+    """
+    Декоратор для защиты API endpoints
+    
+    Usage:
+        @app.route('/api/users')
+        @require_auth
+        def get_users():
+            ...
+    """
+
+def require_admin(func):
+    """
+    Декоратор для endpoints, требующих роль admin
+    """
+
+def get_current_user():
+    """
+    Получает данные текущего авторизованного пользователя
+    
+    Returns:
+        dict: данные пользователя из session
+    """
+
+БЕЗОПАСНОСТЬ:
+- Использовать Flask session с secure cookie
+- Установить session timeout = 30 минут
+- CSRF защита для всех форм
+- Ограничение попыток входа (rate limiting)
+
+================================================================================
+4. WEB-ИНТЕРФЕЙС (FRONTEND)
+================================================================================
+
+ТЕХНОЛОГИИ:
+--------------------------------------------------
+- HTML5 + CSS3
+- JavaScript (можно jQuery или vanilla JS)
+- Bootstrap 5.x (для UI компонентов)
+- Chart.js (для графиков)
+- DataTables (для таблиц с пагинацией)
+- Font Awesome (иконки)
+
+ОБЩИЕ ТРЕБОВАНИЯ КО ВСЕМ СТРАНИЦАМ:
+--------------------------------------------------
+- Responsive дизайн (адаптивность под мобильные)
+- Единая цветовая схема
+- Навигационное меню (сайдбар или топ-меню)
+- Breadcrumbs для навигации
+- Footer с информацией о системе
+- Корректная обработка ошибок (всплывающие уведомления)
+
+БАЗОВЫЙ ШАБЛОН (base.html):
+--------------------------------------------------
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}VPN Management System{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <!-- Навигация -->
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="/">VPN Management</a>
+            <div class="navbar-nav ms-auto">
+                <span class="navbar-text">Добро пожаловать, {{ current_user.username }}</span>
+                <a href="/logout" class="btn btn-outline-light ms-2">Выход</a>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Сайдбар -->
+            <nav class="col-md-2 d-md-block bg-light sidebar">
+                <div class="position-sticky">
+                    <ul class="nav flex-column">
+                        <li class="nav-item">
+                            <a class="nav-link" href="/dashboard">Dashboard</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="/users">Пользователи</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="/connections">Подключения</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="/logs">История</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="/security">Безопасность</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="/reports">Отчёты</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="/settings">Настройки</a>
+                        </li>
+                    </ul>
+                </div>
+            </nav>
+
+            <!-- Основной контент -->
+            <main class="col-md-10 ms-sm-auto px-md-4">
+                {% block content %}{% endblock %}
+            </main>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>
+
+--------------------------------------------------
+
+СТРАНИЦА: login.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Аутентификация администратора
+
+ЭЛЕМЕНТЫ:
+- Форма входа (username, password)
+- Кнопка "Войти"
+- Сообщения об ошибках
+- Логотип системы
+
+ФУНКЦИОНАЛ:
+- POST /login при отправке формы
+- Валидация на клиенте (непустые поля)
+- Показ ошибок если неверный логин/пароль
+- Редирект на /dashboard при успехе
+- CSRF токен
+
+--------------------------------------------------
+
+СТРАНИЦА: dashboard.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Главная панель с обзором системы
+
+БЛОКИ:
+
+1. Статистика (карточки вверху):
+   - Активные подключения (число + иконка)
+   - Всего пользователей (число + иконка)
+   - События безопасности за 24ч (число + иконка)
+   - Статус OpenVPN (работает/не работает)
+
+2. График подключений:
+   - Line chart (Chart.js)
+   - По оси X: время (последние 7 дней)
+   - По оси Y: количество подключений
+   - Обновление через AJAX каждые 60 сек
+
+3. Топ-5 активных пользователей:
+   - Таблица с колонками:
+     - Username
+     - Количество подключений
+     - Общий трафик
+     - Последнее подключение
+
+4. Последние события безопасности:
+   - Таблица с 10 последними событиями
+   - Цветовая индикация по severity
+   - Кнопка "Посмотреть все" → /security
+
+5. Текущие активные подключения:
+   - Мини-таблица
+   - Кнопка "Посмотреть все" → /connections
+
+API ENDPOINTS для dashboard:
+GET /api/dashboard/stats
+GET /api/dashboard/chart-data
+GET /api/dashboard/top-users
+GET /api/dashboard/recent-events
+
+АВТООБНОВЛЕНИЕ:
+- Статистика: каждые 10 секунд
+- График: каждые 60 секунд
+- Использовать setInterval() и fetch API
+
+--------------------------------------------------
+
+СТРАНИЦА: users.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Управление пользователями VPN
+
+ЭЛЕМЕНТЫ:
+
+1. Кнопка "Добавить пользователя" (открывает модальное окно)
+
+2. Таблица пользователей (DataTables):
+   Колонки:
+   - ID
+   - Username
+   - Email
+   - Статус (badge: зелёный/красный)
+   - Дата создания
+   - Последнее подключение
+   - Действия (кнопки)
+
+3. Действия для каждого пользователя:
+   - Редактировать (иконка карандаша)
+   - Скачать .ovpn (иконка скачивания)
+   - Активировать/Деактивировать (иконка переключателя)
+   - Удалить (иконка корзины, с подтверждением)
+
+4. Поиск и фильтры:
+   - Поле поиска (живой поиск)
+   - Фильтр по статусу (Все/Активные/Неактивные)
+   - Сортировка по столбцам
+
+5. Пагинация (10/25/50/100 записей на странице)
+
+МОДАЛЬНОЕ ОКНО "Добавить пользователя":
+Поля:
+- Username (обязательно, валидация)
+- Email (обязательно, валидация email)
+- Role (выбор: User/Admin)
+Кнопки:
+- Создать
+- Отмена
+
+МОДАЛЬНОЕ ОКНО "Редактировать":
+Поля:
+- Email (изменяемо)
+- Role (изменяемо)
+- Сменить пароль (чекбокс + поле нового пароля)
+Кнопки:
+- Сохранить
+- Отмена
+
+API ENDPOINTS:
+GET /api/users - получить список
+POST /api/users - создать пользователя
+PUT /api/users/<id> - обновить
+DELETE /api/users/<id> - удалить
+GET /api/users/<id>/config - скачать .ovpn
+
+JAVASCRIPT:
+- AJAX запросы для всех операций
+- Всплывающие уведомления (toast) об успехе/ошибке
+- Подтверждение перед удалением (confirm dialog)
+
+--------------------------------------------------
+
+СТРАНИЦА: connections.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Мониторинг активных VPN подключений
+
+ЭЛЕМЕНТЫ:
+
+1. Заголовок с количеством активных подключений
+
+2. Таблица активных подключений:
+   Колонки:
+   - Username
+   - Email
+   - IP адрес клиента
+   - VPN IP адрес
+   - Время подключения
+   - Длительность (обновляется каждую секунду)
+   - Трафик отправлено (с единицами MB/GB)
+   - Трафик получено
+   - Действие (кнопка "Отключить")
+
+3. Кнопка обновления данных
+
+4. Автообновление каждые 10 секунд
+
+API ENDPOINTS:
+GET /api/connections/active
+POST /api/connections/<username>/disconnect
+
+JAVASCRIPT:
+- setInterval для автообновления
+- Форматирование байтов в MB/GB
+- Подсчёт длительности в реальном времени
+- Подтверждение перед принудительным отключением
+
+--------------------------------------------------
+
+СТРАНИЦА: logs.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: История всех VPN подключений
+
+ЭЛЕМЕНТЫ:
+
+1. Фильтры:
+   - По пользователю (выпадающий список)
+   - По дате (date range picker: от - до)
+   - По статусу (Все/Успешные/Неудачные)
+   - Кнопка "Применить фильтры"
+   - Кнопка "Сбросить"
+
+2. Таблица логов (DataTables с server-side processing):
+   Колонки:
+   - ID
+   - Username
+   - IP адрес
+   - VPN IP
+   - Время подключения
+   - Время отключения
+   - Длительность
+   - Трафик (отправлено/получено)
+   - Статус (badge)
+
+3. Детали при клике на строку:
+   - Раскрывающаяся панель с полной информацией
+   - User Agent (если записывался)
+   - Маршруты
+   - Сообщения об ошибках (если были)
+
+4. Кнопка "Экспорт в CSV"
+
+5. Пагинация
+
+API ENDPOINTS:
+GET /api/logs?user_id=&start_date=&end_date=&status=&page=&per_page=
+GET /api/logs/<id> - детали
+GET /api/logs/export?format=csv
+
+JAVASCRIPT:
+- AJAX для фильтрации
+- DataTables с server-side processing
+- Date range picker (flatpickr или bootstrap-datepicker)
+
+--------------------------------------------------
+
+СТРАНИЦА: security.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: События безопасности
+
+ЭЛЕМЕНТЫ:
+
+1. Счётчики вверху:
+   - Критические события (красный badge)
+   - Высокий приоритет (оранжевый)
+   - Средний (жёлтый)
+   - Низкий (серый)
+
+2. Фильтры:
+   - По типу события (выпадающий список)
+   - По severity (чекбоксы: Critical/High/Medium/Low)
+   - По дате (от - до)
+   - Показать только непрочитанные (чекбокс)
+
+3. Таблица событий:
+   Колонки:
+   - ID
+   - Тип события (с иконкой)
+   - Severity (цветной badge)
+   - Username
+   - IP адрес
+   - Описание
+   - Время
+   - Статус (прочитано/непрочитано)
+   - Действие (кнопка "Отметить прочитанным")
+
+4. Детали события при клике:
+   - Полное описание
+   - Рекомендации по устранению
+   - Связанные события
+
+5. Кнопка "Отметить все как прочитанные"
+
+API ENDPOINTS:
+GET /api/security/events?type=&severity=&start_date=&end_date=&unread_only=
+POST /api/security/events/<id>/mark-read
+POST /api/security/events/mark-all-read
+
+ЦВЕТОВАЯ СХЕМА severity:
+- critical: красный (#dc3545)
+- high: оранжевый (#fd7e14)
+- medium: жёлтый (#ffc107)
+- low: серый (#6c757d)
+
+--------------------------------------------------
+
+СТРАНИЦА: reports.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Генерация отчётов
+
+ЭЛЕМЕНТЫ:
+
+1. Форма генерации отчёта:
+   Поля:
+   - Тип отчёта (radio buttons):
+     * Ежедневный
+     * Еженедельный
+     * Месячный
+     * По пользователю
+     * По безопасности
+   
+   - Период (если выбран "По пользователю" или "По безопасности"):
+     * Дата от
+     * Дата до
+   
+   - Пользователь (если выбран "По пользователю"):
+     * Выпадающий список пользователей
+   
+   - Формат экспорта (radio buttons):
+     * CSV
+     * PDF (опционально)
+   
+   Кнопка: "Сгенерировать отчёт"
+
+2. Предпросмотр отчёта:
+   - Показывается после генерации
+   - Таблицы и графики
+   - Кнопка "Скачать файл"
+
+3. Список ранее созданных отчётов:
+   Таблица:
+   - Название
+   - Тип
+   - Дата создания
+   - Размер файла
+   - Действие (Скачать/Удалить)
+
+API ENDPOINTS:
+POST /api/reports/generate
+GET /api/reports/<id>/download
+GET /api/reports - список отчётов
+DELETE /api/reports/<id>
+
+JAVASCRIPT:
+- Динамическое показывание/скрывание полей в зависимости от типа отчёта
+- AJAX для генерации
+- Показ прогресса генерации (loading spinner)
+
+--------------------------------------------------
+
+СТРАНИЦА: settings.html
+--------------------------------------------------
+НАЗНАЧЕНИЕ: Настройки системы
+
+РАЗДЕЛЫ:
+
+1. Настройки безопасности:
+   - Максимум одновременных подключений (число)
+   - Ночные часы: начало (время)
+   - Ночные часы: конец (время)
+   - Максимум трафика за сессию (GB)
+   - Порог неудачных попыток входа (число)
+   - Предупреждать об истечении сертификата за N дней (число)
+
+2. Настройки OpenVPN:
+   - Порт (число)
+   - Протокол (TCP/UDP)
+   - Подсеть VPN (например, 10.8.0.0/24)
+   - DNS серверы (список, можно добавлять/удалять)
+   - Включить компрессию (чекбокс)
+   - Уровень шифрования (выбор: AES-128/AES-256)
+
+3. Настройки уведомлений (опционально):
+   - Email администратора
+   - SMTP сервер
+   - SMTP порт
+   - SMTP логин
+   - SMTP пароль
+   - Включить email уведомления (чекбокс)
+
+4. Настройки базы данных:
+   - Сервер БД (только для чтения)
+   - Название БД (только для чтения)
+   - Тестировать подключение (кнопка)
+
+5. Кнопки внизу:
+   - Сохранить настройки
+   - Сбросить к значениям по умолчанию
+
+API ENDPOINTS:
+GET /api/settings
+PUT /api/settings
+POST /api/settings/test-db-connection
+POST /api/settings/reset-to-default
+
+ВАЛИДАЦИЯ:
+- Все числовые поля > 0
+- Порт: 1-65535
+- IP адреса и подсети: валидный формат
+- Email: валидный формат
+
+--------------------------------------------------
+
+ОБЩИЙ JAVASCRIPT (main.js):
+--------------------------------------------------
+// Функции общего назначения
+
+// Форматирование байтов
+function formatBytes(bytes) {
+    if (bytes === 0) return '0 Bytes';
+    const k = 1024;
+    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+}
+
+// Форматирование длительности
+function formatDuration(seconds) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    return `${hours}ч ${minutes}м ${secs}с`;
+}
+
+// Показ toast уведомления
+function showToast(message, type = 'success') {
+    // Использовать Bootstrap Toast или другую библиотеку
+}
+
+// AJAX запрос с обработкой ошибок
+async function apiRequest(url, method = 'GET', data = null) {
+    try {
+        const options = {
+            method: method,
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            }
+        };
+        if (data) {
+            options.body = JSON.stringify(data);
+        }
+        const response = await fetch(url, options);
+        if (!response.ok) {
+            throw new Error(`HTTP error ${response.status}`);
+        }
+        return await response.json();
+    } catch (error) {
+        console.error('API Error:', error);
+        showToast('Ошибка запроса: ' + error.message, 'error');
+        return null;
+    }
+}
+
+// Получение CSRF токена
+function getCsrfToken() {
+    return document.querySelector('meta[name="csrf-token"]').content;
+}
+
+// Подтверждение действия
+function confirmAction(message, callback) {
+    if (confirm(message)) {
+        callback();
+    }
+}
+
+================================================================================
+5. API ENDPOINTS (ПОЛНЫЙ СПИСОК)
+================================================================================
+
+AUTHENTICATION:
+--------------------------------------------------
+POST   /login                      # Вход в систему
+POST   /logout                     # Выход из системы
+GET    /check-auth                 # Проверка авторизации
+
+DASHBOARD:
+--------------------------------------------------
+GET    /api/dashboard/stats        # Статистика для главной
+GET    /api/dashboard/chart-data   # Данные для графика
+GET    /api/dashboard/top-users    # Топ пользователей
+GET    /api/dashboard/recent-events # Последние события
+
+USERS:
+--------------------------------------------------
+GET    /api/users                  # Список пользователей
+POST   /api/users                  # Создать пользователя
+GET    /api/users/<id>             # Информация о пользователе
+PUT    /api/users/<id>             # Обновить пользователя
+DELETE /api/users/<id>             # Удалить пользователя
+GET    /api/users/<id>/config      # Скачать .ovpn файл
+POST   /api/users/<id>/activate    # Активировать
+POST   /api/users/<id>/deactivate  # Деактивировать
+
+CONNECTIONS:
+--------------------------------------------------
+GET    /api/connections/active     # Активные подключения
+POST   /api/connections/<username>/disconnect  # Отключить
+
+LOGS:
+--------------------------------------------------
+GET    /api/logs                   # История подключений (с фильтрами)
+GET    /api/logs/<id>              # Детали подключения
+GET    /api/logs/export            # Экспорт в CSV
+
+SECURITY:
+--------------------------------------------------
+GET    /api/security/events        # События безопасности
+POST   /api/security/events/<id>/mark-read  # Отметить прочитанным
+POST   /api/security/events/mark-all-read   # Все как прочитанные
+
+REPORTS:
+--------------------------------------------------
+POST   /api/reports/generate       # Генерация отчёта
+GET    /api/reports                # Список отчётов
+GET    /api/reports/<id>/download  # Скачать отчёт
+DELETE /api/reports/<id>           # Удалить отчёт
+
+SETTINGS:
+--------------------------------------------------
+GET    /api/settings               # Получить настройки
+PUT    /api/settings               # Обновить настройки
+POST   /api/settings/test-db       # Тест подключения к БД
+POST   /api/settings/reset         # Сброс к умолчаниям
+
+OPENVPN:
+--------------------------------------------------
+GET    /api/openvpn/status         # Статус службы OpenVPN
+POST   /api/openvpn/restart        # Перезапуск OpenVPN
+POST   /api/openvpn/reload         # Перезагрузка конфигурации
+
+ФОРМАТ ОТВЕТОВ API:
+--------------------------------------------------
+Успешный ответ:
+{
+    "success": true,
+    "data": { ... },
+    "message": "Операция выполнена успешно"
+}
+
+Ошибка:
+{
+    "success": false,
+    "error": "Описание ошибки",
+    "code": "ERROR_CODE"
+}
+
+================================================================================
+6. ПЛАНИРОВЩИК ЗАДАЧ (scheduler.py)
+================================================================================
+
+ИСПОЛЬЗОВАНИЕ: APScheduler
+
+ЗАДАЧИ:
+
+1. Мониторинг VPN подключений:
+   Интервал: каждые 30 секунд
+   Функция: vpn_monitor.monitor_connections()
+
+2. Анализ безопасности:
+   Интервал: каждые 5 минут
+   Функция: security_analyzer.detect_suspicious_activity()
+
+3. Проверка истекающих сертификатов:
+   Интервал: каждый час
+   Функция: security_analyzer.check_expired_certificates()
+
+4. Генерация ежедневного отчёта:
+   Расписание: каждый день в 00:00
+   Функция: report_generator.generate_daily_report()
+
+5. Генерация еженедельного отчёта:
+   Расписание: каждый понедельник в 00:00
+   Функция: report_generator.generate_weekly_report()
+
+6. Генерация месячного отчёта:
+   Расписание: 1-го числа каждого месяца в 00:00
+   Функция: report_generator.generate_monthly_report()
+
+7. Очистка старых логов:
+   Расписание: каждый день в 02:00
+   Функция: database.cleanup_old_logs(days=90)
+
+ПРИМЕР КОДА scheduler.py:
+--------------------------------------------------
+from apscheduler.schedulers.background import BackgroundScheduler
+from modules import vpn_monitor, security_analyzer, report_generator
+
+scheduler = BackgroundScheduler()
+
+# Мониторинг VPN
+scheduler.add_job(
+    vpn_monitor.monitor_connections,
+    'interval',
+    seconds=30,
+    id='vpn_monitor'
+)
+
+# Анализ безопасности
+scheduler.add_job(
+    security_analyzer.detect_suspicious_activity,
+    'interval',
+    minutes=5,
+    id='security_check'
+)
+
+# Проверка сертификатов
+scheduler.add_job(
+    security_analyzer.check_expired_certificates,
+    'interval',
+    hours=1,
+    id='cert_check'
+)
+
+# Ежедневный отчёт
+scheduler.add_job(
+    report_generator.generate_daily_report,
+    'cron',
+    hour=0,
+    minute=0,
+    id='daily_report'
+)
+
+# Еженедельный отчёт
+scheduler.add_job(
+    report_generator.generate_weekly_report,
+    'cron',
+    day_of_week='mon',
+    hour=0,
+    minute=0,
+    id='weekly_report'
+)
+
+# Месячный отчёт
+scheduler.add_job(
+    report_generator.generate_monthly_report,
+    'cron',
+    day=1,
+    hour=0,
+    minute=0,
+    id='monthly_report'
+)
+
+def start_scheduler():
+    scheduler.start()
+
+def stop_scheduler():
+    scheduler.shutdown()
+
+================================================================================
+7. ЛОГИРОВАНИЕ
+================================================================================
+
+ФАЙЛЫ ЛОГОВ (папка logs/):
+--------------------------------------------------
+1. app.log - общие логи приложения
+2. security.log - события безопасности
+3. database.log - операции с БД
+4. openvpn.log - взаимодействие с OpenVPN
+5. api.log - API запросы
+
+ФОРМАТ ЛОГОВ:
+--------------------------------------------------
+[2024-04-25 14:30:25] [INFO] [module_name] Message
+[2024-04-25 14:35:10] [WARNING] [module_name] Message
+[2024-04-25 14:40:33] [ERROR] [module_name] Message
+
+УРОВНИ ЛОГИРОВАНИЯ:
+- DEBUG: детальная информация (только в режиме разработки)
+- INFO: обычные события (создание пользователя, подключение и т.д.)
+- WARNING: предупреждения (подозрительная активность)
+- ERROR: ошибки (не удалось подключиться к БД)
+- CRITICAL: критические ошибки (падение OpenVPN)
+
+ПРИМЕР НАСТРОЙКИ ЛОГИРОВАНИЯ:
+--------------------------------------------------
+import logging
+from logging.handlers import RotatingFileHandler
+
+def setup_logging():
+    # Создание логгера
+    logger = logging.getLogger('vpn_management')
+    logger.setLevel(logging.INFO)
+    
+    # Формат
+    formatter = logging.Formatter(
+        '[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
+    )
+    
+    # Handler для app.log
+    app_handler = RotatingFileHandler(
+        'logs/app.log',
+        maxBytes=10*1024*1024,  # 10 MB
+        backupCount=5
+    )
+    app_handler.setFormatter(formatter)
+    logger.addHandler(app_handler)
+    
+    # Handler для вывода в консоль
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    logger.addHandler(console_handler)
+    
+    return logger
+
+РОТАЦИЯ ЛОГОВ:
+- Максимальный размер файла: 10 MB
+- Количество backup файлов: 5
+- Старые логи автоматически архивируются
+
+================================================================================
+8. БЕЗОПАСНОСТЬ ПРИЛОЖЕНИЯ
+================================================================================
+
+ТРЕБОВАНИЯ:
+
+1. Аутентификация и авторизация:
+   - Хеширование паролей: bcrypt
+   - Защита от brute-force: ограничение попыток входа
+   - Timeout сессий: 30 минут неактивности
+   - Secure cookies (httponly, secure flags)
+
+2. Защита от атак:
+   - SQL Injection: параметризованные запросы
+   - XSS: экранирование пользовательского ввода
+   - CSRF: токены для всех форм
+   - Валидация всех входных данных
+
+3. Права доступа:
+   - Принцип минимальных привилегий для БД
+   - Разделение ролей: admin/user
+   - Проверка прав перед каждой операцией
+
+4. Логирование безопасности:
+   - Все попытки входа (успешные и неудачные)
+   - Все операции с пользователями
+   - Все изменения настроек
+   - Все события безопасности
+
+5. Защита файлов:
+   - .ovpn файлы доступны только авторизованным
+   - Проверка путей к файлам (path traversal)
+   - Ограничение типов загружаемых файлов
+
+6. HTTPS:
+   - Использовать SSL сертификат
+   - Редирект с HTTP на HTTPS
+   - HSTS header
+
+================================================================================
+9. УСТАНОВКА И РАЗВЁРТЫВАНИЕ
+================================================================================
+
+СИСТЕМНЫЕ ТРЕБОВАНИЯ:
+--------------------------------------------------
+- ОС: Ubuntu Server 20.04/22.04 или CentOS 7/8
+- RAM: минимум 2GB (рекомендуется 4GB)
+- Диск: минимум 20GB свободного места
+- Python 3.8+
+- MS SQL Server 2019+ (или Express)
+
+УСТАНОВКА:
+--------------------------------------------------
+
+1. Установка зависимостей системы:
+
+sudo apt update
+sudo apt install -y python3 python3-pip openvpn easy-rsa
+
+2. Установка Python пакетов:
+
+cd /path/to/vpn-management-system
+pip3 install -r backend/requirements.txt
+
+3. Настройка OpenVPN:
+
+sudo mkdir -p /etc/openvpn/easy-rsa
+sudo cp -r /usr/share/easy-rsa/* /etc/openvpn/easy-rsa/
+cd /etc/openvpn/easy-rsa
+sudo ./easyrsa init-pki
+sudo ./easyrsa build-ca nopass
+sudo ./easyrsa gen-dh
+sudo ./easyrsa build-server-full server nopass
+sudo openvpn --genkey secret ta.key
+
+4. Создание server.conf:
+
+sudo nano /etc/openvpn/server.conf
+
+# Минимальная конфигурация
+port 1194
+proto udp
+dev tun
+ca /etc/openvpn/easy-rsa/pki/ca.crt
+cert /etc/openvpn/easy-rsa/pki/issued/server.crt
+key /etc/openvpn/easy-rsa/pki/private/server.key
+dh /etc/openvpn/easy-rsa/pki/dh.pem
+tls-auth /etc/openvpn/easy-rsa/ta.key 0
+server 10.8.0.0 255.255.255.0
+push "redirect-gateway def1 bypass-dhcp"
+push "dhcp-option DNS 8.8.8.8"
+keepalive 10 120
+cipher AES-256-CBC
+user nobody
+group nogroup
+persist-key
+persist-tun
+status /var/log/openvpn/openvpn-status.log
+log-append /var/log/openvpn/openvpn.log
+verb 3
+
+5. Создание базы данных:
+
+sqlcmd -S localhost -U sa -P your_password -i database/init_database.sql
+
+6. Настройка .env файла:
+
+cp .env.example .env
+nano .env
+# Заполнить переменные окружения
+
+7. Запуск приложения:
+
+cd backend
+python3 main.py
+
+8. Настройка systemd для автозапуска:
+
+sudo nano /etc/systemd/system/vpn-management.service
+
+[Unit]
+Description=VPN Management System
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/path/to/vpn-management-system/backend
+ExecStart=/usr/bin/python3 main.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+
+sudo systemctl enable vpn-management
+sudo systemctl start vpn-management
+
+9. Настройка Nginx (опционально, для HTTPS):
+
+sudo apt install nginx
+sudo nano /etc/nginx/sites-available/vpn-management
+
+server {
+    listen 80;
+    server_name your_domain.com;
+    return 301 https://$server_name$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name your_domain.com;
+    
+    ssl_certificate /path/to/cert.pem;
+    ssl_certificate_key /path/to/key.pem;
+    
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+
+sudo ln -s /etc/nginx/sites-available/vpn-management /etc/nginx/sites-enabled/
+sudo systemctl restart nginx
+
+================================================================================
+10. ТЕСТИРОВАНИЕ
+================================================================================
+
+НЕОБХОДИМЫЕ ТЕСТЫ:
+
+1. Тестирование управления пользователями:
+   - Создание пользователя
+   - Генерация сертификата
+   - Редактирование пользователя
+   - Деактивация/активация
+   - Удаление пользователя
+   - Проверка уникальности username
+
+2. Тестирование VPN подключений:
+   - Подключение клиента через .ovpn файл
+   - Проверка выдачи IP адреса
+   - Проверка доступа к ресурсам
+   - Отключение клиента
+   - Подключение нескольких клиентов одновременно
+
+3. Тестирование мониторинга:
+   - Отображение активных подключений
+   - Обновление статистики в реальном времени
+   - Запись в ConnectionLogs
+   - Подсчёт трафика
+
+4. Тестирование безопасности:
+   - Срабатывание правил при множественных подключениях
+   - Обнаружение подключений в ночное время
+   - Обнаружение высокого трафика
+   - Блокировка при неудачных попытках входа
+   - Проверка истекающих сертификатов
+
+5. Тестирование отчётов:
+   - Генерация ежедневного отчёта
+   - Генерация еженедельного отчёта
+   - Генерация отчёта по пользователю
+   - Экспорт в CSV
+   - Корректность статистики
+
+6. Тестирование API:
+   - Все endpoints должны возвращать корректные ответы
+   - Проверка авторизации
+   - Проверка валидации входных данных
+   - Обработка ошибок
+
+7. Нагрузочное тестирование:
+   - 10+ одновременных VPN подключений
+   - Множественные API запросы
+   - Работа с большим объёмом данных в БД (1000+ записей)
+
+8. Тестирование отказоустойчивости:
+   - Отключение БД (должно логироваться)
+   - Остановка OpenVPN (должно детектироваться)
+   - Некорректные данные в файле status.log
+   - Потеря сертификатов
+
+ИНСТРУМЕНТЫ ДЛЯ ТЕСТИРОВАНИЯ:
+- Pytest (для unit тестов Python)
+- Postman (для тестирования API)
+- OpenVPN клиент (для тестирования подключений)
+- Browser DevTools (для тестирования frontend)
+
+================================================================================
+11. ДОКУМЕНТАЦИЯ
+================================================================================
+
+НЕОБХОДИМЫЕ ДОКУМЕНТЫ:
+
+1. README.md:
+   - Описание проекта
+   - Возможности системы
+   - Скриншоты интерфейса
+   - Быстрый старт
+   - Ссылки на документацию
+
+2. INSTALL.md:
+   - Детальная инструкция по установке
+   - Настройка всех компонентов
+   - Решение типичных проблем
+   - FAQ
+
+3. USER_MANUAL.md:
+   - Руководство администратора
+   - Описание всех функций
+   - Скриншоты с пояснениями
+   - Примеры использования
+
+4. API_DOCUMENTATION.md:
+   - Описание всех endpoints
+   - Примеры запросов и ответов
+   - Коды ошибок
+   - Аутентификация
+
+5. DATABASE_SCHEMA.md:
+   - Схема базы данных
+   - Описание таблиц и полей
+   - Связи между таблицами
+   - Индексы
+
+6. Комментарии в коде:
+   - Docstrings для всех функций
+   - Комментарии к сложным алгоритмам
+   - TODO для будущих улучшений
+
+================================================================================
+12. ДОПОЛНИТЕЛЬНЫЕ ФУНКЦИИ (ОПЦИОНАЛЬНО)
+================================================================================
+
+Если останется время, можно добавить:
+
+1. Двухфакторная аутентификация (2FA):
+   - Использовать TOTP (Google Authenticator)
+   - QR-код для настройки
+
+2. Telegram бот для уведомлений:
+   - Алерты о критических событиях
+   - Команды для управления (список пользователей, отключение и т.д.)
+
+3. Экспорт отчётов в PDF:
+   - Использовать ReportLab или WeasyPrint
+   - Красивое форматирование
+
+4. Графики в реальном времени:
+   - WebSocket для live updates
+   - Анимированные графики
+
+5. Резервное копирование:
+   - Автоматический backup БД
+   - Backup сертификатов и конфигураций
+
+6. Интеграция с LDAP/Active Directory:
+   - Импорт пользователей из AD
+   - Синхронизация
+
+7. Мобильная версия веб-панели:
+   - Адаптация под смартфоны
+   - PWA (Progressive Web App)
+
+8. Поддержка нескольких языков:
+   - Русский, Английский, Казахский
+   - Flask-Babel для интернационализации
+
+9. API ключи:
+   - Для внешних систем
+   - Rate limiting
+
+10. Webhooks:
+    - Отправка событий на внешние URL
+    - Интеграция со Slack, Discord и т.д.
+
+================================================================================
+КРИТЕРИИ УСПЕШНОГО ЗАВЕРШЕНИЯ ПРОЕКТА
+================================================================================
+
+ОБЯЗАТЕЛЬНЫЙ МИНИМУМ (Must Have):
+--------------------------------------------------
+✓ База данных создана и работает
+✓ Можно создавать/редактировать/удалять пользователей VPN
+✓ Автоматическая генерация .ovpn файлов
+✓ OpenVPN сервер настроен и работает
+✓ Клиенты могут подключаться через VPN
+✓ Мониторинг активных подключений в реальном времени
+✓ Запись логов подключений в БД
+✓ Базовый анализ безопасности (хотя бы 2-3 правила)
+✓ Веб-панель с основными страницами (dashboard, users, connections, logs)
+✓ Генерация хотя бы ежедневного отчёта
+✓ Документация (README, INSTALL, USER_MANUAL)
+
+ЖЕЛАТЕЛЬНО (Should Have):
+--------------------------------------------------
+✓ Все правила анализа безопасности реализованы
+✓ Страница событий безопасности
+✓ Генерация всех типов отчётов
+✓ Экспорт в CSV
+✓ Автоматический планировщик задач
+✓ Красивый UI с графиками
+
+ОПЦИОНАЛЬНО (Nice to Have):
+--------------------------------------------------
+✓ 2FA
+✓ Экспорт в PDF
+✓ WebSocket для live updates
+
+================================================================================
+КОНЕЦ ТЕХНИЧЕСКОГО ЗАДАНИЯ
+================================================================================
+
+Удачи в разработке! Это реальный, работающий проект, который можно успешно
+защитить как дипломную работу по информационной безопасности.
+
+При возникновении вопросов или проблем в процессе разработки - обращайтесь!

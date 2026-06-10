@@ -1,0 +1,22 @@
+# OpenVPN server — шаблон (скопируйте на сервер, подставьте пути к PKI)
+port {{PORT}}
+proto {{PROTO}}
+dev tun
+topology subnet
+ca {{CA_PATH}}
+cert {{CERT_PATH}}
+key {{KEY_PATH}}
+dh {{DH_PATH}}
+server {{VPN_SUBNET}} {{VPN_NETMASK}}
+ifconfig-pool-persist ipp.txt
+keepalive 10 60
+cipher AES-256-CBC
+user nobody
+group nogroup
+persist-key
+persist-tun
+status {{STATUS_LOG}}
+log-append /var/log/openvpn/openvpn.log
+verb 3
+push "redirect-gateway def1 bypass-dhcp"
+push "dhcp-option DNS 8.8.8.8"

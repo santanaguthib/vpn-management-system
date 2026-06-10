@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>Вход - VPN Management</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+</head>
+<body class="bg-light">
+<div class="container">
+    <div class="row justify-content-center mt-5">
+        <div class="col-md-4">
+            <div class="card shadow-sm">
+                <div class="card-body">
+                    <h4 class="mb-3">Вход в систему</h4>
+                    <div id="step1">
+                        <form id="login-form">
+                            <div class="mb-3">
+                                <label class="form-label">Username</label>
+                                <input class="form-control" type="text" name="username" required>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">Password</label>
+                                <input class="form-control" type="password" name="password" required>
+                            </div>
+                            <button class="btn btn-primary w-100" type="submit">Войти</button>
+                        </form>
+                    </div>
+                    <div id="step2" style="display:none">
+                        <p class="small text-muted mb-2">Введите код из приложения-аутентификатора (2FA).</p>
+                        <div class="mb-3">
+                            <label class="form-label">Код TOTP</label>
+                            <input class="form-control" id="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+                        </div>
+                        <button class="btn btn-primary w-100" type="button" id="btn-verify-totp">Подтвердить</button>
+                        <button class="btn btn-link btn-sm mt-2 px-0" type="button" id="btn-back-login">Назад</button>
+                    </div>
+                    <p class="text-danger mt-2 mb-0" id="error"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
+function apiJsonHeaders() {
+    return { "Content-Type": "application/json", "X-CSRF-Token": csrf };
+}
+function apiErrorText(payload, fallback) {
+    if (!payload || typeof payload !== "object") return fallback || "Ошибка";
+    const code = payload.code ? `[${payload.code}] ` : "";
+    return code + (payload.message || payload.error || fallback || "Ошибка");
+}
+function showErr(msg) {
+    document.getElementById("error").textContent = msg || "";
+}
+async function postLogin(payload) {
+    const res = await fetch("/login", {
+        method: "POST",
+        headers: apiJsonHeaders(),
+        body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && !data.success) {
+        return { success: false, ...data, _http: res.status };
+    }
+    return data;
+}
+document.getElementById("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr("");
+    const formData = new FormData(e.target);
+    const payload = Object.fromEntries(formData.entries());
+    const data = await postLogin(payload);
+    if (data.success && data.require_totp) {
+        document.getElementById("step1").style.display = "none";
+        document.getElementById("step2").style.display = "block";
+        document.getElementById("totp-code").value = "";
+        document.getElementById("totp-code").focus();
+        return;
+    }
+    if (data.success) {
+        window.location.href = "/dashboard";
+    } else {
+        showErr(apiErrorText(data, "Ошибка входа"));
+    }
+});
+document.getElementById("btn-verify-totp").addEventListener("click", async () => {
+    showErr("");
+    const code = document.getElementById("totp-code").value.trim();
+    const res = await fetch("/api/auth/verify-totp", {
+        method: "POST",
+        headers: apiJsonHeaders(),
+        body: JSON.stringify({ totp: code })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.success) {
+        window.location.href = "/dashboard";
+    } else {
+        showErr(apiErrorText(data, "Неверный код"));
+    }
+});
+document.getElementById("btn-back-login").addEventListener("click", () => {
+    document.getElementById("step2").style.display = "none";
+    document.getElementById("step1").style.display = "block";
+    showErr("");
+});
+</script>
+</body>
+</html>

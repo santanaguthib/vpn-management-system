@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+    <div>
+        <h2 class="mb-1">Dashboard</h2>
+        <p class="text-muted mb-0">Обзор VPN, подключений и безопасности</p>
+    </div>
+    <div class="dash-live-badge text-end">
+        <span class="badge bg-success-subtle text-success border border-success-subtle">
+            <span class="dash-live-dot"></span> Live
+        </span>
+        <div class="small text-muted mt-1" id="dash-updated-at">Обновлено: —</div>
+    </div>
+</div>
+<p class="small text-danger mb-2" id="dash-api-err" style="display:none"></p>
+<div id="dash-remote-warn" class="alert alert-warning py-2 small mb-3" style="display:none" role="alert"></div>
+
+<div class="row g-3 mb-3">
+    <div class="col-md-3">
+        <div class="card dash-stat-card h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small">Активные VPN</div>
+                        <h3 class="mb-0 mt-1" id="active_connections">0</h3>
+                        <div class="small text-muted">сейчас онлайн</div>
+                    </div>
+                    <div class="dash-icon bg-primary-subtle text-primary"><i class="fa-solid fa-link"></i></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card dash-stat-card h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small">Сессии за 24ч</div>
+                        <h3 class="mb-0 mt-1" id="sessions_24h">0</h3>
+                        <div class="small text-muted">записей в логах</div>
+                    </div>
+                    <div class="dash-icon bg-info-subtle text-info"><i class="fa-solid fa-clock-rotate-left"></i></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card dash-stat-card h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small">Трафик за 24ч</div>
+                        <h3 class="mb-0 mt-1" id="traffic_24h">0 B</h3>
+                        <div class="small text-muted">суммарно</div>
+                    </div>
+                    <div class="dash-icon bg-success-subtle text-success"><i class="fa-solid fa-gauge-high"></i></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card dash-stat-card h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <div class="text-muted small">Пользователи</div>
+                        <h3 class="mb-0 mt-1" id="users_count">0</h3>
+                        <div class="small text-muted" id="users_breakdown">0 актив. · 0 выкл.</div>
+                    </div>
+                    <div class="dash-icon bg-secondary-subtle text-secondary"><i class="fa-solid fa-users"></i></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col">
+        <div class="card dash-mini-card text-center p-3 h-100">
+            <div class="text-muted small">События 24ч</div>
+            <div class="fs-4 fw-semibold" id="events_count">0</div>
+        </div>
+    </div>
+    <div class="col">
+        <div class="card dash-mini-card text-center p-3 h-100">
+            <div class="text-muted small">Непрочитано</div>
+            <div class="fs-4 fw-semibold text-warning" id="unread_events">0</div>
+        </div>
+    </div>
+    <div class="col">
+        <div class="card dash-mini-card text-center p-3 h-100">
+            <div class="text-muted small">Попытки входа 24ч</div>
+            <div class="fs-4 fw-semibold" id="login_attempts_24h">0</div>
+        </div>
+    </div>
+    <div class="col">
+        <div class="card dash-mini-card text-center p-3 h-100">
+            <div class="text-muted small">OpenVPN</div>
+            <div class="fs-5 fw-semibold" id="openvpn_status">—</div>
+            <div class="small text-muted text-truncate" id="openvpn_version">—</div>
+        </div>
+    </div>
+    <div class="col">
+        <div class="card dash-mini-card text-center p-3 h-100">
+            <div class="text-muted small">Management</div>
+            <div class="fs-5 fw-semibold" id="management_status">—</div>
+            <div class="small text-muted">интерфейс OpenVPN</div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-lg-5">
+        <div class="card p-3 h-100">
+            <h5 class="card-title">Непрочитанные по важности</h5>
+            <canvas id="chartSeverity" height="180"></canvas>
+            <a href="/security" class="btn btn-outline-secondary btn-sm mt-3">Безопасность →</a>
+        </div>
+    </div>
+    <div class="col-lg-7">
+        <div class="card p-3 h-100">
+            <h5 class="card-title">Подключения за 7 дней</h5>
+            <canvas id="chartConnections" height="120"></canvas>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+let chartConn;
+let chartSev;
+let lastSeverityKey = "";
+let lastConnChartKey = "";
+const SEV_COLORS = { critical: "#dc3545", high: "#fd7e14", medium: "#0d6efd", low: "#6c757d" };
+function setDashErr(msg) {
+    const el = document.getElementById("dash-api-err");
+    if (!el) return;
+    if (msg) {
+        el.textContent = msg;
+        el.style.display = "block";
+    } else {
+        el.textContent = "";
+        el.style.display = "none";
+    }
+}
+function formatBytesSimple(bytes) {
+    const b = Number(bytes || 0);
+    if (!Number.isFinite(b) || b <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), units.length - 1);
+    return `${(b / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+}
+function statusBadge(running, elId) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    el.textContent = running ? "Работает" : "Остановлен";
+    el.className = "fs-5 fw-semibold " + (running ? "text-success" : "text-danger");
+}
+function applyStats(s, opts = {}) {
+    if (!s) return;
+    const updateChart = opts.updateChart !== false;
+    document.getElementById("active_connections").textContent = s.active_connections ?? 0;
+    document.getElementById("sessions_24h").textContent = s.sessions_24h ?? 0;
+    document.getElementById("traffic_24h").textContent = formatBytesSimple(s.traffic_24h);
+    document.getElementById("users_count").textContent = s.users_count ?? 0;
+    document.getElementById("users_breakdown").textContent =
+        `${s.users_active ?? 0} актив. · ${s.users_inactive ?? 0} выкл.`;
+    document.getElementById("events_count").textContent = s.security_events_24h ?? 0;
+    document.getElementById("unread_events").textContent = s.unread_events ?? 0;
+    document.getElementById("login_attempts_24h").textContent = s.login_attempts_24h ?? 0;
+    statusBadge(!!s.openvpn_running, "openvpn_status");
+    document.getElementById("openvpn_version").textContent = s.openvpn_version || "unknown";
+    const mgmt = document.getElementById("management_status");
+    if (mgmt) {
+        mgmt.textContent = s.management_available ? "Доступен" : "Недоступен";
+        mgmt.className = "fs-5 fw-semibold " + (s.management_available ? "text-success" : "text-danger");
+    }
+    const warn = document.getElementById("dash-remote-warn");
+    if (warn) {
+        if (s.remote_host_warning && s.remote_host_warning.message) {
+            warn.innerHTML = `<strong>⚠️ VPN remote не совпадает с локальной сетью.</strong> ${s.remote_host_warning.message}`;
+            warn.style.display = "block";
+        } else {
+            warn.style.display = "none";
+        }
+    }
+    if (updateChart && s.severity_unread) {
+        refreshSeverityChart(s.severity_unread);
+    }
+    document.getElementById("dash-updated-at").textContent =
+        "Обновлено: " + new Date().toLocaleTimeString();
+}
+function refreshSeverityChart(counts) {
+    const keys = ["critical", "high", "medium", "low"];
+    const values = keys.map(k => Number(counts[k] || 0));
+    const fingerprint = values.join(",");
+    if (fingerprint === lastSeverityKey && chartSev) return;
+    lastSeverityKey = fingerprint;
+
+    const colors = keys.map(k => SEV_COLORS[k]);
+    const legendLabels = keys.map(k => `${k}: ${counts[k] || 0}`);
+
+    if (chartSev) {
+        chartSev.data.labels = legendLabels;
+        chartSev.data.datasets[0].data = values;
+        chartSev.data.datasets[0].backgroundColor = colors;
+        chartSev.update("none");
+        return;
+    }
+
+    chartSev = new Chart(document.getElementById("chartSeverity"), {
+        type: "doughnut",
+        data: {
+            labels: legendLabels,
+            datasets: [{ data: values, backgroundColor: colors, borderWidth: 0 }]
+        },
+        options: {
+            responsive: false,
+            maintainAspectRatio: false,
+            animation: false,
+            transitions: { active: { animation: { duration: 0 } }, resize: { animation: { duration: 0 } } },
+            plugins: { legend: { position: "bottom" } }
+        }
+    });
+}
+async function refreshStats() {
+    const res = await apiFetch("/api/dashboard/stats");
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) {
+        setDashErr(window.apiErrorText(json, "Ошибка загрузки статистики"));
+        return;
+    }
+    setDashErr("");
+    applyStats(json.data);
+}
+async function refreshChart() {
+    const res = await apiFetch("/api/dashboard/chart-data");
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) return;
+    const labels = (json.data || []).map(r => r.d);
+    const values = (json.data || []).map(r => r.cnt);
+    const fingerprint = labels.join("|") + ":" + values.join(",");
+    if (fingerprint === lastConnChartKey && chartConn) return;
+    lastConnChartKey = fingerprint;
+
+    if (chartConn) {
+        chartConn.data.labels = labels;
+        chartConn.data.datasets[0].data = values;
+        chartConn.update("none");
+        return;
+    }
+
+    chartConn = new Chart(document.getElementById("chartConnections"), {
+        type: "line",
+        data: { labels, datasets: [{ label: "Подключения", data: values, borderColor: "#0d6efd", tension: 0.2, fill: false }] },
+        options: {
+            responsive: false,
+            maintainAspectRatio: false,
+            animation: false,
+            transitions: { active: { animation: { duration: 0 } }, resize: { animation: { duration: 0 } } },
+            scales: { y: { beginAtZero: true } }
+        }
+    });
+}
+window.addEventListener("vpn-live-update", (ev) => {
+    const d = ev.detail || {};
+    if (d.active_connections === undefined) return;
+    applyStats(d, { updateChart: false });
+});
+startAutoRefresh(refreshStats, 5000, { triggerOnLive: false });
+startAutoRefresh(refreshChart, 30000, { triggerOnLive: false });
+</script>
+{% endblock %}

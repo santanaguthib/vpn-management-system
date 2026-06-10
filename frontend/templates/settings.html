@@ -1,0 +1,252 @@
+{% extends "base.html" %}
+{% block title %}Настройки{% endblock %}
+{% block content %}
+<h2 class="mb-3"><i class="fa-solid fa-gear me-2"></i>Настройки</h2>
+<div class="row g-3">
+    <div class="col-lg-8">
+        <div class="card shadow-sm">
+            <div class="card-header fw-semibold">Параметры безопасности (таблица Settings)</div>
+            <div class="card-body">
+                <div id="settings-fields" class="vstack gap-3"></div>
+                <div class="mt-3 d-flex gap-2 flex-wrap">
+                    <button type="button" class="btn btn-primary" id="btn-save">Сохранить</button>
+                    <button type="button" class="btn btn-outline-secondary" id="btn-reset">Сбросить по умолчанию</button>
+                    <button type="button" class="btn btn-outline-info" id="btn-testdb">Тест БД</button>
+                </div>
+                <p class="small text-muted mt-2 mb-0" id="db-info"></p>
+                <div class="alert mt-2 mb-0 py-2 small" id="settings-msg" style="display:none"></div>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="card shadow-sm border-info">
+            <div class="card-header fw-semibold">OpenVPN (.env)</div>
+            <div class="card-body small">
+                <div class="vstack gap-2" id="ovpn-fields">
+                    <div>
+                        <label class="form-label small mb-0">Remote host</label>
+                        <input class="form-control form-control-sm" id="ovpn-remote-host">
+                    </div>
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <label class="form-label small mb-0">Port</label>
+                            <input class="form-control form-control-sm" id="ovpn-port">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small mb-0">Proto</label>
+                            <select class="form-select form-select-sm" id="ovpn-proto">
+                                <option value="udp">udp</option>
+                                <option value="tcp">tcp</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="form-label small mb-0">Status log path</label>
+                        <input class="form-control form-control-sm" id="ovpn-status-log">
+                    </div>
+                    <div>
+                        <label class="form-label small mb-0">Management host</label>
+                        <input class="form-control form-control-sm" id="ovpn-mgmt-host">
+                    </div>
+                    <div>
+                        <label class="form-label small mb-0">Management port</label>
+                        <input class="form-control form-control-sm" id="ovpn-mgmt-port">
+                    </div>
+                </div>
+                <div class="mt-2 d-grid">
+                    <button type="button" class="btn btn-outline-primary btn-sm" id="btn-save-ovpn">Сохранить OpenVPN</button>
+                </div>
+                <div class="text-muted mt-2">
+                    Значения сохраняются в <code>.env</code>. Для применения перезапустите backend.
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-8 mt-3">
+        <div class="card shadow-sm">
+            <div class="card-header fw-semibold"><i class="fa-solid fa-mobile-screen-button me-2"></i>2FA (TOTP)</div>
+            <div class="card-body">
+                <p class="small text-muted mb-2" id="twofa-status"></p>
+                <div id="twofa-setup" style="display:none">
+                    <p class="small mb-2">Отсканируйте QR в приложении-аутентификаторе.</p>
+                    <img id="twofa-qr" alt="QR" class="img-thumbnail mb-3 d-block" style="max-width:220px">
+                    <label class="form-label small">Код из приложения</label>
+                    <input class="form-control form-control-sm mb-2" id="twofa-enable-code" maxlength="10" autocomplete="one-time-code">
+                    <button type="button" class="btn btn-primary btn-sm" id="twofa-btn-enable">Включить 2FA</button>
+                </div>
+                <div id="twofa-disable" style="display:none">
+                    <label class="form-label small">Пароль учётной записи</label>
+                    <input type="password" class="form-control form-control-sm mb-2" id="twofa-disable-pass" autocomplete="current-password">
+                    <label class="form-label small">Текущий код 2FA</label>
+                    <input class="form-control form-control-sm mb-2" id="twofa-disable-code" maxlength="10" autocomplete="one-time-code">
+                    <button type="button" class="btn btn-outline-danger btn-sm" id="twofa-btn-disable">Отключить 2FA</button>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="twofa-btn-start" style="display:none">Настроить 2FA</button>
+                <p class="small text-danger mb-0 mt-2" id="twofa-msg"></p>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function jsonHeaders() {
+    return window.apiJsonHeaders();
+}
+const LABELS = {
+    max_simultaneous_connections: "Макс. одновременных VPN-сессий",
+    night_hours_start: "Ночь: начало (час 0–23)",
+    night_hours_end: "Ночь: конец (час)",
+    max_traffic_gb_per_session: "Макс. трафик на сессию (ГБ)",
+    failed_login_threshold: "Порог неудачных входов (за 10 мин с IP)",
+    certificate_expiry_warning_days: "Предупреждение об истечении сертификата (дней)",
+};
+async function load() {
+    const res = await fetch("/api/settings", { credentials: "same-origin" });
+    const j = await res.json();
+    const host = document.getElementById("settings-fields");
+    host.innerHTML = "";
+    (j.data || []).forEach(s => {
+        const id = "s-" + s.setting_name;
+        const wrap = document.createElement("div");
+        wrap.innerHTML = `
+            <label class="form-label small mb-0" for="${id}">${LABELS[s.setting_name] || s.setting_name}</label>
+            <input class="form-control" id="${id}" data-name="${escAttr(s.setting_name)}" value="${escAttr(s.setting_value)}">
+            <div class="form-text">${escHtml(s.description || "")}</div>`;
+        host.appendChild(wrap);
+    });
+}
+async function loadOpenVpnSettings() {
+    const res = await fetch("/api/settings/openvpn", { credentials: "same-origin" });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.success) return;
+    const d = j.data || {};
+    document.getElementById("ovpn-remote-host").value = d.OPENVPN_REMOTE_HOST || "";
+    document.getElementById("ovpn-port").value = d.OPENVPN_PORT || "";
+    document.getElementById("ovpn-proto").value = (d.OPENVPN_PROTO || "udp").toLowerCase();
+    document.getElementById("ovpn-status-log").value = d.OPENVPN_STATUS_LOG || "";
+    document.getElementById("ovpn-mgmt-host").value = d.OPENVPN_MANAGEMENT_HOST || "";
+    document.getElementById("ovpn-mgmt-port").value = d.OPENVPN_MANAGEMENT_PORT || "";
+}
+function escAttr(t) { return String(t ?? "").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
+function escHtml(t) { return String(t ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;"); }
+document.getElementById("btn-save").addEventListener("click", async () => {
+    const inputs = document.querySelectorAll("#settings-fields input[data-name]");
+    const settings = [];
+    inputs.forEach(inp => settings.push({ name: inp.getAttribute("data-name"), value: inp.value }));
+    const res = await fetch("/api/settings", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: jsonHeaders(),
+        body: JSON.stringify({ settings })
+    });
+    const j = await res.json().catch(() => ({}));
+    const m = document.getElementById("settings-msg");
+    m.style.display = "block";
+    m.className = res.ok && j.success ? "alert alert-success py-2 small mb-0" : "alert alert-danger py-2 small mb-0";
+    m.textContent = res.ok && j.success ? (j.message || "Сохранено") : window.apiErrorText(j, "Ошибка");
+});
+document.getElementById("btn-reset").addEventListener("click", async () => {
+    const r = await fetch("/api/settings/reset", { method: "POST", credentials: "same-origin", headers: window.apiCsrfHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) {
+        const m = document.getElementById("settings-msg");
+        m.style.display = "block";
+        m.className = "alert alert-danger py-2 small mb-0";
+        m.textContent = window.apiErrorText(j, "Ошибка сброса");
+        return;
+    }
+    load();
+});
+async function loadTwofa() {
+    const res = await fetch("/api/me", { credentials: "same-origin" });
+    const j = await res.json();
+    const u = j.data || {};
+    const on = !!u.totp_enabled;
+    document.getElementById("twofa-status").textContent = on
+        ? "2FA включена. Вход потребует код из приложения."
+        : "2FA выключена.";
+    document.getElementById("twofa-setup").style.display = "none";
+    document.getElementById("twofa-disable").style.display = on ? "block" : "none";
+    document.getElementById("twofa-btn-start").style.display = on ? "none" : "inline-block";
+    document.getElementById("twofa-msg").textContent = "";
+}
+document.getElementById("twofa-btn-start").addEventListener("click", async () => {
+    document.getElementById("twofa-msg").textContent = "";
+    const res = await fetch("/api/me/totp/setup", { method: "POST", credentials: "same-origin", headers: jsonHeaders() });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.success) {
+        document.getElementById("twofa-msg").textContent = window.apiErrorText(j, "Ошибка");
+        return;
+    }
+    document.getElementById("twofa-setup").style.display = "block";
+    const b64 = j.qr_png_base64 || "";
+    document.getElementById("twofa-qr").src = b64 ? ("data:image/png;base64," + b64) : "";
+});
+document.getElementById("twofa-btn-enable").addEventListener("click", async () => {
+    document.getElementById("twofa-msg").textContent = "";
+    const code = document.getElementById("twofa-enable-code").value.trim();
+    const res = await fetch("/api/me/totp/enable", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: jsonHeaders(),
+        body: JSON.stringify({ code })
+    });
+    const j = await res.json();
+    if (!res.ok || !j.success) {
+        document.getElementById("twofa-msg").textContent = window.apiErrorText(j, "Ошибка");
+        return;
+    }
+    await loadTwofa();
+});
+document.getElementById("twofa-btn-disable").addEventListener("click", async () => {
+    document.getElementById("twofa-msg").textContent = "";
+    const password = document.getElementById("twofa-disable-pass").value;
+    const code = document.getElementById("twofa-disable-code").value.trim();
+    const res = await fetch("/api/me/totp/disable", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: jsonHeaders(),
+        body: JSON.stringify({ password, code })
+    });
+    const j = await res.json();
+    if (!res.ok || !j.success) {
+        document.getElementById("twofa-msg").textContent = window.apiErrorText(j, "Ошибка");
+        return;
+    }
+    await loadTwofa();
+});
+document.getElementById("btn-testdb").addEventListener("click", async () => {
+    const res = await fetch("/api/settings/test-db", { method: "POST", credentials: "same-origin", headers: window.apiCsrfHeaders() });
+    const j = await res.json();
+    const m = document.getElementById("settings-msg");
+    m.style.display = "block";
+    m.className = j.success ? "alert alert-success py-2 small mb-0" : "alert alert-danger py-2 small mb-0";
+    m.textContent = j.success ? (j.message || "OK") : window.apiErrorText(j, "Ошибка");
+});
+document.getElementById("btn-save-ovpn").addEventListener("click", async () => {
+    const openvpn = {
+        OPENVPN_REMOTE_HOST: document.getElementById("ovpn-remote-host").value.trim(),
+        OPENVPN_PORT: document.getElementById("ovpn-port").value.trim(),
+        OPENVPN_PROTO: document.getElementById("ovpn-proto").value.trim(),
+        OPENVPN_STATUS_LOG: document.getElementById("ovpn-status-log").value.trim(),
+        OPENVPN_MANAGEMENT_HOST: document.getElementById("ovpn-mgmt-host").value.trim(),
+        OPENVPN_MANAGEMENT_PORT: document.getElementById("ovpn-mgmt-port").value.trim(),
+    };
+    const res = await fetch("/api/settings/openvpn", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: jsonHeaders(),
+        body: JSON.stringify({ openvpn }),
+    });
+    const j = await res.json().catch(() => ({}));
+    const m = document.getElementById("settings-msg");
+    m.style.display = "block";
+    m.className = res.ok && j.success ? "alert alert-success py-2 small mb-0" : "alert alert-danger py-2 small mb-0";
+    m.textContent = j.success ? (j.message || "Сохранено") : window.apiErrorText(j, "Ошибка");
+});
+load();
+loadTwofa();
+loadOpenVpnSettings();
+</script>
+{% endblock %}

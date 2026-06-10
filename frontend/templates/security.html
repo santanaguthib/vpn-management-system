@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}Безопасность{% endblock %}
+{% block content %}
+<h2 class="mb-3"><i class="fa-solid fa-triangle-exclamation me-2"></i>События безопасности</h2>
+<div class="card shadow-sm mb-3">
+    <div class="card-body">
+        <div id="severity-counters" class="mb-2 small"></div>
+        <div class="row g-2">
+            <div class="col-md-3">
+                <label class="form-label small mb-1">Тип события</label>
+                <select id="f-type" class="form-select form-select-sm">
+                    <option value="">Все</option>
+                    <option value="failed_login">failed_login</option>
+                    <option value="multiple_connections">multiple_connections</option>
+                    <option value="night_connection">night_connection</option>
+                    <option value="high_traffic">high_traffic</option>
+                    <option value="new_ip_connection">new_ip_connection</option>
+                    <option value="certificate_expiring">certificate_expiring</option>
+                    <option value="certificate_expired">certificate_expired</option>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small mb-1">Severity</label>
+                <select id="f-sev" class="form-select form-select-sm">
+                    <option value="">Все</option>
+                    <option value="critical">critical</option>
+                    <option value="high">high</option>
+                    <option value="medium">medium</option>
+                    <option value="low">low</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small mb-1">С</label>
+                <input id="f-start" type="datetime-local" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small mb-1">По</label>
+                <input id="f-end" type="datetime-local" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-1 d-flex align-items-end">
+                <button id="f-apply" class="btn btn-sm btn-primary w-100">OK</button>
+            </div>
+        </div>
+        <div class="mt-2 d-flex gap-3 align-items-center">
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="f-unread">
+                <label class="form-check-label" for="f-unread">Только непрочитанные</label>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-primary" id="mark-all-read">Отметить все прочитанными</button>
+        </div>
+    </div>
+</div>
+<div class="card shadow-sm">
+    <div class="card-body table-responsive p-0">
+        <table class="table table-striped table-hover mb-0" id="security-table">
+            <thead class="table-dark"><tr><th>ID</th><th>Type</th><th>Severity</th><th>User</th><th>IP</th><th>Description</th><th>Time</th><th></th></tr></thead>
+            <tbody></tbody>
+        </table>
+    </div>
+</div>
+<div class="card mt-3 shadow-sm" id="evt-details" style="display:none">
+    <div class="card-header fw-semibold">Детали события</div>
+    <div class="card-body"><pre id="evt-details-pre" class="mb-0 small"></pre></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const csrfHeaders = window.apiCsrfHeaders;
+function sevBadge(sev) {
+    const s = String(sev || "").toLowerCase();
+    const cls = s === "critical" ? "danger" : s === "high" ? "warning" : s === "medium" ? "info" : "secondary";
+    return `<span class="badge bg-${cls}">${s || "-"}</span>`;
+}
+function buildQuery() {
+    const p = new URLSearchParams();
+    const t = document.getElementById("f-type").value;
+    const s = document.getElementById("f-sev").value;
+    const start = document.getElementById("f-start").value;
+    const end = document.getElementById("f-end").value;
+    const unread = document.getElementById("f-unread").checked;
+    if (t) p.set("type", t);
+    if (s) p.set("severity", s);
+    if (start) p.set("start_date", start);
+    if (end) p.set("end_date", end);
+    p.set("unread_only", unread ? "true" : "false");
+    return p;
+}
+async function loadSecurity() {
+    const q = buildQuery();
+    const res = await apiFetch("/api/security/events?" + q.toString());
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) {
+        alert(window.apiErrorText(json, "Не удалось загрузить события"));
+        return;
+    }
+    const c = json.counts || {};
+    document.getElementById("severity-counters").innerHTML =
+        `Critical: <b>${c.critical || 0}</b> | High: <b>${c.high || 0}</b> | Medium: <b>${c.medium || 0}</b> | Low: <b>${c.low || 0}</b>`;
+    const tbody = document.querySelector("#security-table tbody");
+    tbody.innerHTML = "";
+    (json.data || []).forEach(e => {
+        const btn = `<button class="btn btn-sm btn-link p-0 mark-read" data-id="${e.event_id}">OK</button>`;
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${e.event_id}</td><td>${e.event_type}</td><td>${sevBadge(e.severity)}</td><td>${e.user_id || ""}</td><td>${e.ip_address || ""}</td><td>${(e.description || "").slice(0, 120)}</td><td>${e.event_time || ""}</td><td>${btn}</td>`;
+        tr.style.cursor = "pointer";
+        tr.addEventListener("click", (ev) => {
+            if (ev.target && ev.target.classList.contains("mark-read")) return;
+            document.getElementById("evt-details-pre").textContent = JSON.stringify(e, null, 2);
+            document.getElementById("evt-details").style.display = "block";
+        });
+        tbody.appendChild(tr);
+    });
+    tbody.querySelectorAll(".mark-read").forEach(b => {
+        b.addEventListener("click", async () => {
+            const r = await fetch("/api/security/events/" + b.getAttribute("data-id") + "/mark-read", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: csrfHeaders()
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok || !j.success) alert(window.apiErrorText(j, "Ошибка обновления события"));
+            loadSecurity();
+        });
+    });
+}
+document.getElementById("f-apply").addEventListener("click", loadSecurity);
+document.getElementById("f-unread").addEventListener("change", loadSecurity);
+document.getElementById("mark-all-read").addEventListener("click", async () => {
+    const r = await fetch("/api/security/events/mark-all-read", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: csrfHeaders()
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) {
+        alert(window.apiErrorText(j, "Ошибка обновления событий"));
+        return;
+    }
+    loadSecurity();
+});
+startAutoRefresh(loadSecurity, 5000);
+</script>
+{% endblock %}
